@@ -11,6 +11,7 @@ step pnpm check
 step pnpm test
 step pnpm design:check
 step pnpm rules:check
+step python3 -B -m unittest scripts.workflow.test_recovery
 step cargo fmt --manifest-path $M --check
 step cargo clippy --manifest-path $M --all-targets -- -D warnings
 # As on CI, the corpus tests must run, not skip (fetch.py skips verified copies).

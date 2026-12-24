@@ -19,7 +19,7 @@ Replace the stage description with an actual stage and issue. For a new feature,
 
 Moltke works in the active session. It checks authority, rules and worktree state, chooses the next procedure and identifies the evidence required. It follows failures to their cause within scope. It returns the candidate, results and gaps, independent findings and any decision needed. A handoff can be a diagnosis, a local patch or a reviewed PR. A missing required reviewer prevents a readiness claim.
 
-There is no automatic issue pickup, second coordinator, persistent checkpoint or scheduled follow-up in P1. The owner still decides product questions, merges and publishes.
+A private checkpoint helps the next invocation resume. There is no automatic issue pickup, second coordinator or scheduled follow-up. The owner still decides product questions, merges and publishes.
 
 ## Verify the entry points
 
@@ -35,3 +35,24 @@ codex exec -s read-only --ephemeral '$poteto-mode Check only whether this exact 
 For the first check look for the actual routing reference and source evidence. For the second distinguish the advertised skill, its readable playbook and execution of that playbook. In the inspected pstack layout `$poteto-mode` selects a dispatcher. `playbooks/bug-fix.md` is a document relative to it. The playbook title is not a command. A project-specific `verify` must target Linen's actual surface. Do not borrow another repository's driver or assume a global hook.
 
 If the requested entry is missing, record the missing capability. Use ordinary Linen checks for work they can substantiate. Preserve all required verification and explicit invocation rules. See [the workflow plan](agent-workflow-plan.md) for which checks remain mandatory.
+
+## Resume in the task worktree
+
+After a pause, open the same worktree in a new session. For example,
+
+```text
+$linen-outcome Resume issue-268. Report what changed and the next safe action. Read only.
+```
+
+A task key locates history. The current request and original grant determine which actions are still permitted. Narrowing the request to local reads leaves GitHub state unknown. To continue implementation or delivery, ensure the applicable grant is available to that session. A missing grant blocks the affected action.
+
+Moltke follows the [recovery procedure](../.agents/skills/linen-outcome/references/recovery.md). With local write permission, it appends private JSON revisions to `.local/workflow/tasks/<key>/`. Keep the worktree and preserve important evidence before cleanup. Keep ordinary records for 30 days (Q4). Never publish the raw report. The worktree path, file names and notes are private.
+
+To inspect without saving, run from the worktree root with Python 3.9 or newer. Omit `--github` for local reads only. GitHub observations use the authenticated `gh` CLI with a bounded read-only query against Quentinbest/Linen.
+
+```sh
+python3 -B -m scripts.workflow.inspect issue-268 --github
+python3 -B -m unittest scripts.workflow.test_recovery
+```
+
+The first command deliberately defaults to unknown authority. It can return findings even when GitHub is unavailable. Reconcile against the original request, current Git state, issue, PR, checks and reviews. If tooling or records are missing, follow those same sources manually. Never discard local changes to recreate a checkpoint. This stage cannot certify evidence, decide merge readiness or restart work on its own.

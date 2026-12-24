@@ -14,6 +14,10 @@ Act as the engineering lead **in the current session**. Keep one coordinator. Us
 3. Inspect branch, status and relevant worktrees. Read the requirement, applicable plan and Done-when, decisions and pending items. Use the rule index to locate evidence. A new feature ends at the plan PR until the owner merges the plan and selects a stage. A missing product decision stays unbuilt. Offer a numbered recommendation under the repository rules, as a draft when writes are unavailable. Continue independent work.
 4. State the outcome, exclusions, permitted actions and observable acceptance checks briefly. Keep this as a working list in the session. Do not make the owner choose a procedure or repeat an existing grant.
 
+## Continue across interruptions (WF6–7, WF17–20)
+
+Follow [recovery.md](references/recovery.md) to save meaningful transitions when authorized. On a fresh invocation for existing work, reconcile that task before acting. Recover from authoritative sources even without a record. Recheck authority and evidence independently.
+
 ## Advance the work (WF4–5, WF10)
 
 Read [routing.md](references/routing.md) before choosing a path. Check the actual session's entry points and identify the procedure used. Distinguish a direct Linen check from a pstack run. A missing required procedure or reviewer blocks its dependent step.
