@@ -1,0 +1,56 @@
+# Evaluating the Linen agent workflow
+
+[P0 and the comparison](../agent-workflow-plan.md) · WF1, WF5, WF16–18 · 2026-12-24
+
+The question is how much human work it takes to get one independently accepted outcome. Use the historical sample to locate coordination problems. Measure effort on new work. A PR's lifetime includes queueing, sleep and machine time.
+
+## Historical sample
+
+Take the ten first-parent changes on `main` immediately before the workflow plan, newest first. This fixes selection before looking at the results and includes a dependency bot and a release. To reproduce the list, run `git log --first-parent -10 --format='%h %s' 4e05e0d^`. The commits in the table are the original PR heads, which may differ from the commits on `main`.
+
+For each PR compare the body, check disclosures, bot review summary at the final head, review receipts and replies. The PR number links to the body and the head to the review record. Count a completed review once across its summary and receipt. A request, a quota error and a separate verification comment do not count as completed automated review rounds. The summary is mutable. Counts below are documented minimums, with the same-head report for #244 identified separately. A missing check record means unknown execution unless the author explicitly says it did not run.
+
+| PR | Reviewed head | Rounds | Check or gap at handoff | Review follow-up |
+|---|---|---|---|---|
+| [#254](https://github.com/Quentinbest/Linen/pull/254) | [871d076](https://github.com/Quentinbest/Linen/pull/254#issuecomment-7134807762) | 1 | Version checks and nine catalog tests. Release scenarios prepared, not evidence of owner acceptance. | Table still pending. |
+| [#252](https://github.com/Quentinbest/Linen/pull/252) | [1e66646](https://github.com/Quentinbest/Linen/pull/252#issuecomment-7133856080) | 1 | Signing checks and a [separate verification](https://github.com/Quentinbest/Linen/pull/252#issuecomment-7134264436). | Table still pending. |
+| [#253](https://github.com/Quentinbest/Linen/pull/253) | [1528146](https://github.com/Quentinbest/Linen/pull/253#issuecomment-7133908049) | 1 | 879 library tests passed, five ignored. [Separate verification](https://github.com/Quentinbest/Linen/pull/253#issuecomment-7134262163). | Table still pending. |
+| [#251](https://github.com/Quentinbest/Linen/pull/251) | [7085266](https://github.com/Quentinbest/Linen/pull/251#issuecomment-7131026576) | 2 | Two in-app checks. [Initial review](https://github.com/Quentinbest/Linen/pull/251#pullrequestreview-6038934640) raised consent and approval issues. | Download fix and deferred approval recorded separately. [Re-review](https://github.com/Quentinbest/Linen/pull/251#issuecomment-7132962100) followed. |
+| [#250](https://github.com/Quentinbest/Linen/pull/250) | [88ab836](https://github.com/Quentinbest/Linen/pull/250#issuecomment-7064417005) | 1 | Real input. One 4/4 run omitted the requested `L10-focus-restore` ID, explicitly disclosed. | No findings. Compare IDs as well as counts. |
+| [#249](https://github.com/Quentinbest/Linen/pull/249) | [4c7c918](https://github.com/Quentinbest/Linen/pull/249#issuecomment-7063906922) | 1 | 5/5 in each timing mode. The owner decided the CI margin. | No findings. Keep the product or policy decision separate from steering. |
+| [#248](https://github.com/Quentinbest/Linen/pull/248) | [58c0d32](https://github.com/Quentinbest/Linen/pull/248#issuecomment-7063832094) | 2 | Local full corpus omitted due to Python version. [Review](https://github.com/Quentinbest/Linen/pull/248#discussion_r4652998107) found old imports needed a refresh. | Fix with regression, then [re-review](https://github.com/Quentinbest/Linen/pull/248#issuecomment-7063982892). |
+| [#247](https://github.com/Quentinbest/Linen/pull/247) | [9eb490f](https://github.com/Quentinbest/Linen/pull/247#issuecomment-7063171512) | 2 | One Mac. Local corpus and second-device limits disclosed. | [Setup cleanup finding](https://github.com/Quentinbest/Linen/pull/247#discussion_r4652650422) fixed and [re-reviewed](https://github.com/Quentinbest/Linen/pull/247#issuecomment-7063345404). Owner parked sync. |
+| [#244](https://github.com/Quentinbest/Linen/pull/244) | [b064937](https://github.com/Quentinbest/Linen/pull/244#issuecomment-6977671641) | 2 reported | Three app checks on temporary libraries. Real cloud folders left to B6. | Body reports two rounds on one head. [Later receipt](https://github.com/Quentinbest/Linen/pull/244#issuecomment-7011714573) confirms the same head. |
+| [#241](https://github.com/Quentinbest/Linen/pull/241) | [fe10d36](https://github.com/Quentinbest/Linen/pull/241#issuecomment-6968336937) | 1 | Bot update. No project Checks section in the body. | [Usage limit](https://github.com/Quentinbest/Linen/pull/241#issuecomment-6968337615), then a [request](https://github.com/Quentinbest/Linen/pull/241#issuecomment-7011669508) and [receipt](https://github.com/Quentinbest/Linen/pull/241#issuecomment-7011706845). |
+
+Do not grade past work against future rules. These ten merged changes exclude abandoned work. They cannot estimate acceptance rates, average human effort or how often a person had to intervene. A comment from the owner's account alone does not distinguish manual action from a delegated action.
+
+## Prospective protocol
+
+1. Before work begins, write down one independently decidable outcome per authorized task, its acceptance evidence, allowed writes, applicable rules and whether a single delegation could reach handoff. Exclude exercises, duplicate solutions and unapproved work. Name unavoidable owner decisions in advance. Keep them in the time budget.
+2. Match two different real tasks by type (frontend, Rust, reader input, test/build or approved feature stage), risk and complexity. Small means one local behaviour with an existing check. Medium needs a new regression, integration boundary or several checks. Large spans subsystems, data migration or a staged acceptance decision. Use the highest applicable level. Match on required real input and review burden too. Record the pair before assigning it.
+3. Use a coin flip to assign the first listed task to A (existing process) or B (Moltke skill), the other to the opposite arm. Record the draw. Alternate which arm runs first across pairs. Hold models, fixed effort, permissions, review and acceptance requirements comparable. Flag mismatches and show them separately. Never rerun a solved task as the other arm.
+4. Record work as it happens. In both arms the clock starts with the owner's brief. Stop active time when the person stops working. Count a retry or follow-up on the same outcome once, under its original assignment. Record failures and withdrawals with their costs. Keep incomplete cases visible.
+5. At handoff record the candidate, checks, review dispositions, outstanding decisions and verdict. Acceptance needs independent confirmation against the predeclared outcome, such as the owner's acceptance of a PR meeting its Done-when. A model's self-report or a green job alone is insufficient. Record the verdict source. Observe for 14 days after acceptance or terminal failure. Record attributable rework, reversals and missed defects on the original task. A reversed acceptance no longer counts. Mark pending outcomes and open follow-up explicitly.
+
+## Private record
+
+Use a private `.local/workflow/trials.jsonl` in the task worktree, one JSON object per outcome, with a stable task key and UTC timestamps. Update that entry as evidence arrives. Keep the directory owner-only and the log readable only by the owner. Check `git check-ignore -v .local/workflow/trials.jsonl` and `git ls-files .local/workflow` before adding records. The latter must be empty. Never force-add logs. Before worktree cleanup preserve active follow-up and necessary acceptance records privately. Apply Q4's 30-day limit to ordinary evidence. Publish sanitized aggregates only.
+
+| Fields | Recording rule |
+|---|---|
+| `task`, `pair`, `type`, `complexity`, `arm`, `eligible`, `target`, `assignment`, `opened_at` | Include risk, draw, order, verification requirements and controls in the assignment. A calibration entry has no pair and is excluded from the comparison. |
+| `coordination_min`, `judgment_min`, `rework_min`, `overhead_min`, `time_source` | Active human minutes from a timer or contemporaneous owner record. Count each minute once. Coordination includes briefing, choosing the next procedure, repeating context and chasing checks. Judgment covers product decisions and acceptance. Rework covers correcting earlier work. Overhead includes setup, troubleshooting and upkeep. |
+| `steering`, `owner_decisions`, `procedures`, `review_rounds`, `verification` | Count extra procedural prompts after delegation separately from necessary decisions. Record repeated steps, stale evidence and any interrupted recovery. Keep the candidate, checks and verdict reference. |
+| `wait_s`, `model_usage` | Record measured machine or queue time in seconds with the interval identified. Track model usage separately with units when available. Neither is active human time. |
+| `accepted`, `accepted_at`, `safety`, `followup`, `rework_event` | Acceptance and rework are booleans once known. Use clear, violation or unknown for safety, and open or closed for observation. Retain failures and decisions to stop. |
+
+Use JSON `null` for unobserved values. Zero means observed absence. Do not infer minutes from messages or timestamps. Keep shared setup costs once per arm, allocating any genuinely shared cost equally and disclosing the allocation. Never count calibration as a completed user outcome. Include attributable workflow construction costs in overhead even when incurred before assignment. If required times, verdicts, safety or follow-up are missing, report the gap and withhold the adoption decision.
+
+## Decision at P6
+
+For each arm show counts assigned, accepted, failed and pending, and raw paired differences. Divide all human minutes (including failures and allocated overhead) by accepted outcomes. With no accepted outcomes the unit cost is unavailable. For reductions use `(A − B) / A` with a positive A. A zero or unknown baseline yields no percentage. Report coordination totals for equal-sized arms, model usage and waiting separately.
+
+Compare first-pass acceptance (accepted on first presentation / assigned), single-delegation handoff (reached the agreed handoff without extra steering / eligible) and 14-day rework (accepted tasks needing corrections / initially accepted tasks with completed follow-up, plus rework minutes). Report unavailable rates for empty denominators. Count each task once even if it needed several PRs.
+
+Apply [section 5 of the plan](../agent-workflow-plan.md#5-the-comparison) after at least five complete pairs. Look for at least 20% lower unit cost, 30% less coordination and 80% single-delegation handoff in B. Require no drop in accepted count or first-pass rate, no increase in rework rate or minutes and no safety violations, false passes, missing mandatory reviews or workflow-induced P0/P1 misses. Suspend an unsafe mechanism immediately. Extend incomplete observation or simplify and retest disappointing results. Five pairs support a pilot decision only. A custom primary agent needs its own comparison.
