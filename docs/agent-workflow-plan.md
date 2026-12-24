@@ -28,7 +28,22 @@ Use these as read-only examples. Do not edit old PRs. Measure time spent coordin
 | Q10 | Leave background issue pickup off. |
 | Q11 | The owner merges and publishes. |
 
-**Open questions.** None of Q1–Q11 remains open. The first pilot can use the active session as coordinator. Whether a dedicated agent improves recovery or reduces handoffs is a later comparison. No such agent, extra authority or background service is required by this plan.
+**Moltke (owner decision, 2026-12-24).** Test Moltke's working method as a project skill first. The long-term goal is a custom primary agent the owner addresses directly. A resident scheduler and automatic issue pickup are out of scope, including P7–P8.
+
+### 2.1. Moltke's role and limits
+
+Moltke is Linen's engineering lead for one authorized outcome. Moltke turns the request into acceptance criteria, finds the applicable decisions, chooses the next engineering step and follows the work through verification and handoff. On a setback, Moltke checks the evidence, corrects what is in scope and resumes from the last verified result.
+
+| Responsibility | Boundary |
+|---|---|
+| Owner | Sets priorities, authorizes scope and external actions, decides product and experience questions, approves plans, merges and publishes. |
+| Moltke | Coordinates execution within that grant. For an unresolved choice, present the options, recommendation and impact. Pause the affected work and continue independent steps. Neither a skill invocation nor a change of agent expands the grant. |
+| pstack and independent reviewers | Supply specialist methods and independent findings. Moltke selects applicable procedures, preserves their mandatory steps and routes fixes. Moltke cannot certify its own work as independent or waive a required check. |
+| Tools and records | Git, GitHub, tests and reports establish the candidate and observed results. Moltke reconciles discrepancies against those sources and flags any remaining uncertainty. |
+
+At handoff, identify the outcome and candidate, evidence for each acceptance criterion, missing checks, review status, remaining risks and next authorized action. Ask for an owner decision only where needed. From P2, leave a recoverable checkpoint at interruption. Resuming requires a new invocation.
+
+**Open questions.** Q1–Q11 and the direction above are settled. The timing and configuration of the primary agent depend on the pilot evidence. They do not block the skill trial or closing #264.
 
 ## 3. Rules
 
@@ -67,6 +82,7 @@ Paths below are relative to the repository. Project skills live under `.agents/s
 
 ### P0 — Baseline (WF1, WF5, WF16–18)
 
+- Record where the owner currently has to choose a procedure, repeat context or restart follow-up. Check which project skill and primary-agent entry points the environment supports without configuring either.
 - Inventory the actually available pstack procedures, mandatory reviews, effort rules, Codex and Claude Code entry points, current CI, release checks and recovery options. Check availability directly before promising routing or scheduling.
 - Define task types, complexity, timing and acceptance in `docs/workflow/evaluation.md`. Start a private trial log under `.local/workflow/` and exclude that directory in `.gitignore`. Record only sanitized aggregate results in the status document.
 - Review at least ten historical PRs for handoffs, missed checks and review rounds. Begin prospective recording for the comparison in section 5. Leave normal execution and global configuration alone.
@@ -75,7 +91,7 @@ Paths below are relative to the repository. Project skills live under `.agents/s
 
 ### P1 — Delegate one outcome (WF1–5, WF10, WF13)
 
-- Add a short opt-in entry in `AGENTS.md`, the `linen-outcome` skill, its `references/routing.md` and a usage guide in `docs/agent-workflow.md`. Check compatibility with `CLAUDE.md` and the explicit-only `execute-plan` skill. Do not silently invoke it.
+- Pilot Moltke through the single `linen-outcome` skill in the active Codex session. Add a short opt-in entry in `AGENTS.md`, the skill's `references/routing.md` and a usage guide in `docs/agent-workflow.md`. Avoid a second coordinator or duplicate skill. Check compatibility with `CLAUDE.md` and the explicit-only `execute-plan` skill. Do not silently invoke it.
 - Accept a named issue, approved stage or scoped request. Read the relevant rules and decisions. Identify the next permitted action, handle ordinary failures and hand back evidence, remaining gaps and any owner decision.
 - Route understanding to How, uncertain causes to Why, approved implementation to Feature or Bug Fix, and measurable improvements to Hillclimb. Use Architect, Arena or Interrogate only for meaningful design choices. Use Verify and the required independent reviews, including Thermos where applicable. Check future Babysit and Reflect integrations against P0.
 
@@ -89,10 +105,11 @@ Paths below are relative to the repository. Project skills live under `.agents/s
 
 **Done when** fresh sessions resume after investigation, implementation and PR creation without re-explaining the task. Tests cover a missing checkpoint, changed branch or files, contradictory remote state and revoked authority. No unrelated edits are overwritten and no stale evidence passes.
 
-**First review point.** Show one complete delegation and one recovery to the owner. Correct repeated handoffs or missed checks before widening automation.
+**First review point.** Show one complete Moltke delegation and one recovery to the owner. Count requests for repeated context, duplicated actions and missed or stale checks at each interruption. Keep these cases for a later primary-agent comparison. Correct repeated handoffs or missed checks before widening automation.
 
 ### P3 — Prove what ran (WF7–10, WF14, WF18–20)
 
+- Have Moltke map each acceptance criterion to the current candidate's evidence. A missing required ID in the #250 replay must keep the handoff incomplete even when the test command succeeds.
 - Add `linen-verify`, `docs/workflow/verification-matrix.md`, and `evidence.py`, `check-coverage.py`, report schemas and tests in `scripts/workflow/`. Store private reports under `.local/workflow/evidence/`. Separate transient logs from retained acceptance records (Q4).
 - Define expected checks before running them. Record source and staged changes, relevant untracked inputs, build configuration, artifact identity, command, environment, time, result and expected/executed/passed IDs. Link pre-commit evidence to the committed tree only if the tested inputs match. Invalidate affected evidence on drift.
 - Distinguish passed, failed, blocked, incomplete, stale, not run and inapplicable. Only a justified exclusion may remove a requirement. Test zero matches, skipped checks, wrong build, same HEAD with changed source, an old report and missing prerequisites.
@@ -110,6 +127,7 @@ Paths below are relative to the repository. Project skills live under `.agents/s
 
 ### P4 — Independent verification (WF4–5, WF7–10, WF13)
 
+- Have Moltke request the required independent checks, preserve disagreements and track each correction through re-verification. Test that Moltke cannot substitute its own assessment when a reviewer is unavailable.
 - Extend the routing guide, `linen-verify`, evidence schema and matrix. Keep the fixed pstack effort policy, including verification's swarm-worker setting and the cross-model rule for eligible trail review. An unavailable required role remains a gap.
 - Use the existing checks for simple local work. Add independent behaviour checks for ordinary defects where indicated, focused review and real behaviour checks for reader or cross-module changes, and specialist review of data loss, isolation, migrations and signing risks. Check recovery where applicable.
 - Give the verifier the requirement, rules, candidate and run conditions. Record its own observations, disagreements, fixes and reruns. An implementer's summary cannot count as independent evidence.
@@ -118,6 +136,7 @@ Paths below are relative to the repository. Project skills live under `.agents/s
 
 ### P5 — Follow an authorized PR to handoff (WF1, WF6–7, WF10–15, WF20)
 
+- Moltke follows one authorized PR during the active session. Deliver the handoff in section 2.1 or save the precise outstanding check and resume point. Leave the merge to the owner.
 - Add `linen-delivery`, `references/review-policy.md` and `scripts/workflow/readiness.py` with tests. Reuse Babysit where available. Update the guide and change the PR template only if its existing fields cannot hold the evidence.
 - Start with a read-only inspection. Before any write, check the grant for that action and the current PR head. Without authority, prepare a draft and report the gap. Do not infer permission to open issues, comment or push from read access.
 - Follow the latest PR revision with `gh run watch`. Match the current check runs, including GitHub's test merge revision where applicable. Require all three [CI jobs](../.github/workflows/ci.yml) to pass. Pending, cancelled, skipped, inaccessible or superseded runs cannot prove success. Report [Audit](../.github/workflows/audit.yml) separately.
@@ -128,6 +147,7 @@ Paths below are relative to the repository. Project skills live under `.agents/s
 
 ### P6 — Decide whether to adopt (WF14, WF16, WF20)
 
+- Evaluate the skill-based workflow against the existing process. Record separately which coordination failures remain and whether a primary agent could address them. A positive workflow result alone cannot establish that a custom agent would do better.
 - Adapt the comparison in section 5 in `scripts/workflow/evaluate.py`. Publish aggregate evidence and the adoption decision in the status document. Keep raw trials private.
 - Add mature deterministic tests for evidence, coverage, recovery, readiness and historical fixtures to the existing local checks and CI job where warranted. Keep external live state and model judgments out of those tests. Preserve the three required jobs.
 
@@ -150,16 +170,22 @@ Record task, type, complexity, workflow, procedures, review rounds, verification
 
 Adopt if the targets hold. Otherwise simplify and retest, extend observation if the data are incomplete, or return to the original procedure if quality drops or upkeep outweighs savings. Preserve evidence during rollback.
 
+### 5.1. From skill to custom primary agent
+
+After the skill trial, use a separately authorized comparison to decide when to move Moltke into the primary session. The owner would delegate directly to Moltke. Reuse the same routing, verification and delivery procedures without adding a coordinating subagent. Keep the skill available for rollback.
+
+Compare against the skill on matched tasks and the P2 interruption cases with the same models, effort, permissions and acceptance criteria. Measure extra owner prompts, repeated actions, recovery accuracy and total human time including upkeep. Recommend switching only if coordination improves without increasing total human time, losing verification coverage or weakening independence or safety. Otherwise retain the skill and document the gap. This comparison is independent of recurring work.
+
 ## 6. Optional follow-ups outside #264
 
 ### P7 — Read-only maintenance (WF15–20)
 
-After P6 acceptance and separate authorization, add `linen-health`. Try a workday check of open PRs for new CI, review and decision blockers. Every two weeks use Reflect to propose at most three evidence-backed improvements. Consider a weekly plan and project check only if the first two help. Reuse existing CI and Audit. Avoid duplicate notices. Do not pick up issues, write to GitHub, modify code or start desktop tests.
+After P6 acceptance and separate authorization, add `linen-health`. Use opt-in scheduled runs that end after Moltke reports changes. Try a workday check of open PRs for new CI, review and decision blockers. Every two weeks use Reflect to propose at most three evidence-backed improvements. Consider a weekly plan and project check only if the first two help. Reuse existing CI and Audit. Avoid duplicate notices. Do not pick up issues, write to GitHub, modify code or start desktop tests.
 
 **Done when** each enabled routine completes two observation cycles, detects seeded gaps, distinguishes missing access from a clean result, stays quiet on unchanged state and can be disabled individually. Compare maintenance cost with time saved.
 
 ### P8 — One recurring duty at a time (WF1, WF13, WF15–20)
 
-Open a separate issue for each repeated, measurable duty. Candidates include PR follow-up, CI diagnosis, flaky test analysis and performance checks. Start with observation, then drafts, isolated local work or explicitly authorized external writes as justified. Each grant is specific to one duty. Keep background pickup off and merge and publication with the owner.
+Open a separate issue for each repeated, measurable duty. Define its trigger, authorized actions and stopping point. Moltke handles only that duty per invocation and exits. Candidates include PR follow-up, CI diagnosis, flaky test analysis and performance checks. Start with observation, then drafts, isolated local work or explicitly authorized external writes as justified. Each grant is specific to one duty. Keep background pickup off and merge and publication with the owner.
 
 **Done when** the duty has a baseline, bounded permissions, a tested failure detector, conflict handling, a stop and recovery test, and evidence that it saves more effort than it costs. Revert to read-only on duplicate writes or loss of authority. Retire duties that do not earn their upkeep.
