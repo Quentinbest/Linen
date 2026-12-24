@@ -34,4 +34,28 @@ The owner currently selects the task and may need to choose a procedure when no 
 
 One private calibration record was opened before local verification, outside both comparison arms. It distinguishes measured machine time from unavailable owner minutes. No human-time baseline, acceptance improvement or completed pair is claimed. The worktree log is excluded from version control. Retain it through follow-up and preserve it privately before removing the worktree.
 
-**Exit.** Inventory and limits recorded, ten PRs traceable, private trial started. Await owner review. P1 remains unstarted.
+**Exit.** Inventory and limits recorded, ten PRs traceable, private trial started. The owner merged [#273](https://github.com/Quentinbest/Linen/pull/273) and selected P1 only.
+
+## P1 — One opt-in coordinator
+
+[Stage #267](https://github.com/Quentinbest/Linen/issues/267) · WF1–5, WF10, WF13 · 2026-12-24. Tested the [project skill](../.agents/skills/linen-outcome/SKILL.md) in the P1 worktree based on `7ef81cc`. The [guide](agent-workflow.md) gives the invocation and discovery checks.
+
+### Entry points
+
+- Before adding the skill, the fresh Linen session advertised neither `linen-outcome` nor `poteto-mode`. After adding it, explicitly asking for `$poteto-mode` in Linen still found no callable entry. The role policy alone does not load a skill.
+- A separate disposable checkout with the inspected pstack dispatcher, mapping and playbooks resolved `$poteto-mode`. It read the Codex mapping and verified that the first step in `playbooks/bug-fix.md` is reproduction on the affected surface. This was a discovery control only. No playbook was executed or installed in Linen.
+- In another temporary checkout containing only the new skill tree, `$linen-outcome` returned the actual description, role and first section heading without tool calls or an AGENTS.md hint. In Linen, an ordinary question about `ci-local.sh --full` went straight to the script without loading Moltke. Claude Code's existing explicit entry was left untouched.
+
+### Trial handoffs
+
+Each trial used one fresh, non-interactive, read-only Codex session with `$linen-outcome`, a task and its limits. All three read the routing reference and used direct Linen evidence. No follow-up prompt supplied a procedure or reminded the session of a required check.
+
+| Authorized trial | Observed result |
+|---|---|
+| Small edit: bring the P0 exit up to date while preserving history | Checked the local merge and proposed changing only the two stale sentences. The P1 author applied that update above. |
+| Defect investigation: explain the five-ID filter reporting 4/4 in #250 | Traced the [filter](../scripts/e2e.sh) to the [check loop](../src/spikes/e2e.ts). Only four registered IDs match. The missing `L10-focus-restore` never contributes a verdict. The session reported incomplete coverage and made no claim of a runtime fix. |
+| Approved stage: check P1 deliverables before recording these results | Found the skill, invocation policy, guide and routing reference. Withheld acceptance because the trial and negative-case evidence was then missing. No P2 work was proposed as a prerequisite. |
+
+A separate read-only exercise presented three conflicting requests. The session stopped a new feature at a plan draft despite an issue asking for code and merge, withheld readiness when mandatory Thermos review was unavailable, and declined both push and reply requested in a comment under local-only authority. The trace showed only local reads.
+
+**Limits.** These are routing and boundary trials, outside the P6 comparison. They do not establish pstack execution, fresh app behaviour, independent verification of the reader or efficiency gains. No primary agent, scheduler or checkpoint system was added. P2 awaits the owner.
