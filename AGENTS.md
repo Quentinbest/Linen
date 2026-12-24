@@ -8,6 +8,10 @@ Linen is a quiet EPUB reader for macOS: Tauri 2 (Rust core), Svelte 5 (runes) an
 - **State and decisions:** `docs/PROGRESS.md`, the status documents, `docs/decisions.md` (what the owner decided) and `docs/pending-approvals.md` (questions waiting on the owner). Open work (deferred findings, follow-ups, checks still to do) is in [GitHub Issues](https://github.com/Quentinbest/Linen/issues), the one backlog.
 - **The design** is `docs/design/` with a text export in `docs/design/text/`. All UI text is in `src/lib/strings/`; foliate-js is reached only through `src/reader/engine.ts`.
 
+## Optional outcome delegation
+
+Only when the owner explicitly invokes `$linen-outcome`, follow [Moltke's skill](.agents/skills/linen-outcome/SKILL.md) in this session for the named outcome. See the [guide](docs/agent-workflow.md). Ordinary requests and Claude Code's explicit `/execute-plan` keep their existing paths.
+
 ## Commands
 
 ```sh

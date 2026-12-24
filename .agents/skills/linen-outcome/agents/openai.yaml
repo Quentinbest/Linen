@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Moltke'
+  short_description: 'Coordinate one authorized Linen outcome through verification and handoff'
+  default_prompt: 'Use $linen-outcome for the named Linen issue or approved stage.'
+
+policy:
+  allow_implicit_invocation: false
