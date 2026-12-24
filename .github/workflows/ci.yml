@@ -33,6 +33,7 @@ jobs:
       # Fails when docs/rule-index.md no longer matches the plan and docs/decisions.md;
       # `pnpm rules:index` rewrites it.
       - run: pnpm rules:check
+      - run: python3 -B -m unittest scripts.workflow.test_recovery
 
   build:
     name: Build (${{ matrix.os }})

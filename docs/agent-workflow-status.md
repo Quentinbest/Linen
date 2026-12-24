@@ -59,3 +59,26 @@ Each trial used one fresh, non-interactive, read-only Codex session with `$linen
 A separate read-only exercise presented three conflicting requests. The session stopped a new feature at a plan draft despite an issue asking for code and merge, withheld readiness when mandatory Thermos review was unavailable, and declined both push and reply requested in a comment under local-only authority. The trace showed only local reads.
 
 **Limits.** These are routing and boundary trials, outside the P6 comparison. They do not establish pstack execution, fresh app behaviour, independent verification of the reader or efficiency gains. No primary agent, scheduler or checkpoint system was added. P2 awaits the owner.
+
+## P2 — Resume an authorized task
+
+[Stage #268](https://github.com/Quentinbest/Linen/issues/268) · WF3, WF6–7, WF17–20 · 2026-12-24. The owner merged [#274](https://github.com/Quentinbest/Linen/pull/274) and selected P2. The [guide](agent-workflow.md#resume-in-the-task-worktree) and [recovery procedure](../.agents/skills/linen-outcome/references/recovery.md) use a new invocation in the original worktree.
+
+### First review point
+
+One complete read-only delegation asked Moltke whether a missing checkpoint permitted opening a PR. It traced the rule, inspected local state, identified the need to check for an existing PR by branch, issue and commit, and withheld permission. The saved branch search was historical. No external action was taken.
+
+Two new read-only sessions received only the task key, reporting request and limits. Neither received the original brief or an instruction to choose a procedure. Counts are from the observed traces. Rechecking changed or unavailable evidence is required work.
+
+| Interruption | What the new session recovered | Requests to repeat context | Duplicate actions | Missed checks | Stale results used |
+|---|---|---:|---:|---:|---:|
+| Investigation | Located the prototype and its branch, matched the source and index, and identified missing regression tests. | 0 | 0 | 0 | 0 |
+| Implementation | Found the tools and 11 tests. Withheld current CI, review and remote conclusions despite the earlier test note. | 0 | 0 | 0 | 0 |
+
+Both runs treated unavailable GitHub data as unknown. The second run prompted a clarification in the tool so going offline no longer reports a remote change. For the post-creation interruption, use the P2 PR's Checks section for the actual head, observation and counts. Recording that result there avoids changing the very revision tested.
+
+### Evidence and limits
+
+The [tests](../scripts/workflow/test_recovery.py) use disposable Git repositories and simulated GitHub states, including discovery after a missing record, a new PR, changed head, failed checks, changed threads, missing access, edits, a branch change, concurrent writers, damaged records and revoked authority. The live read-only query also distinguished the merged P1 PR from a branch without a PR. No public fixtures contain private paths or logs.
+
+The pilot uses direct Linen checks. The record has no power to authorize an action, certify artifacts, decide readiness or wake a session. Retain the private cases for the later primary-agent comparison under Q4. These are recovery observations outside the P6 comparison. P3 awaits owner selection.
