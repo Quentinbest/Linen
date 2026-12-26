@@ -159,9 +159,7 @@ pub fn run() {
                 ext_commands::extension_secret_delete,
                 ext_commands::extension_secret_request,
                 ext_commands::extension_catalog_list,
-                ext_commands::extension_catalog_stage,
-                ext_commands::extension_catalog_install,
-                ext_commands::extension_catalog_discard,
+                ext_commands::extension_catalog_install_entry,
                 $($extra),*
             ]
         };
@@ -231,7 +229,6 @@ pub fn run() {
             dictionaries::commands::recover(&state, &dicts);
             app.manage(dicts);
             app.manage(ext_commands::Vaults::for_app());
-            app.manage(extensions::catalog::CatalogStaging::default());
             app.manage(state);
             app.manage(ext_commands::SafeMode(std::sync::atomic::AtomicBool::new(
                 safe,

@@ -92,15 +92,3 @@ export interface CatalogResponse {
   offline: boolean
   stale: boolean
 }
-
-export interface StagedInspection {
-  token: string
-  inspection: Inspection
-}
-
-export type CatalogRowState =
-  | { kind: 'idle' }
-  | { kind: 'downloading' }
-  | { kind: 'confirming'; token: string }
-  | { kind: 'installing' }
-  | { kind: 'failed'; reason: string }

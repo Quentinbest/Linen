@@ -5,10 +5,8 @@
 //! is keyed by the extension id and capped.
 
 use crate::commands::{AppState, CommandError};
-use crate::extensions::catalog::{
-    self, CatalogError, CatalogResponse, CatalogStaging, StagedInspection,
-};
-use crate::extensions::manifest::Manifest;
+use crate::extensions::catalog::{self, CatalogError, CatalogResponse};
+use crate::extensions::manifest::{self, Manifest};
 use crate::extensions::registry::{self, ExtError, FetchResponse, Inspection, Installed};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -470,15 +468,30 @@ pub async fn extension_catalog_list(
     )?)
 }
 
+/// P5, G1: after user consent, download from the verified catalog entry, check
+/// SHA-256 and manifest parity fail-closed, and install.
 #[tauri::command]
-pub async fn extension_catalog_stage(
+pub async fn extension_catalog_install_entry(
     state: State<'_, AppState>,
-    staging: State<'_, CatalogStaging>,
     id: String,
-) -> CmdResult<StagedInspection> {
+    expected_version: String,
+    expected_sha256: String,
+) -> CmdResult<Manifest> {
     let url = catalog::catalog_url();
     let pubkey = catalog::catalog_pubkey();
-    let entry = catalog::find_cached_entry(&state.store.lock().unwrap(), &url, &pubkey, &id)?;
+    let entry = catalog::find_consented_entry(
+        &state.store.lock().unwrap(),
+        &url,
+        &pubkey,
+        &id,
+        &expected_version,
+        &expected_sha256,
+    )?;
+    if let Some(reason) = manifest::incompatibility_for(&entry.engines_linen) {
+        return Err(CommandError::Failed {
+            message: format!("“{}” can't be installed: {reason}", entry.name),
+        });
+    }
     let ext_dir = state.library.extensions_dir.clone();
     let entry_dl = entry.clone();
     let staged_path = tauri::async_runtime::spawn_blocking(move || {
@@ -488,33 +501,11 @@ pub async fn extension_catalog_stage(
     .map_err(|e| CommandError::Failed {
         message: e.to_string(),
     })??;
-    let staged = catalog::inspect_staged(&state.store.lock().unwrap(), staged_path, &entry)?;
-    Ok(staging.insert(staged))
-}
-
-#[tauri::command]
-pub fn extension_catalog_install(
-    state: State<AppState>,
-    staging: State<CatalogStaging>,
-    token: String,
-    granted: Vec<String>,
-) -> CmdResult<Manifest> {
-    let staged = staging.take(&token).ok_or(CatalogError::StagedNotFound)?;
-    let res = {
-        let mut store = state.store.lock().unwrap();
-        registry::install(
-            &mut store,
-            &state.library.extensions_dir,
-            &staged.path,
-            &granted,
-        )
-    };
-    let _ = std::fs::remove_file(&staged.path);
-    Ok(res?)
-}
-
-#[tauri::command]
-pub fn extension_catalog_discard(staging: State<CatalogStaging>, token: String) -> CmdResult<()> {
-    staging.discard(&token);
-    Ok(())
+    let mut store = state.store.lock().unwrap();
+    Ok(catalog::install_downloaded_entry(
+        &mut store,
+        &state.library.extensions_dir,
+        &staged_path,
+        &entry,
+    )?)
 }

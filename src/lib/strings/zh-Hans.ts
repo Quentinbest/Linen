@@ -145,6 +145,7 @@ export const zhHans: Messages = {
     updateTitle: (name: string, version: string) => `“${name}” ${version} 需要更多权限`,
     notVerified: '未经 Linen 验证。请只安装你信任的人提供的扩展。',
     newAccess: '新的权限',
+    optionalAccess: '可能会请求连接到',
     cancel: '取消',
     installButton: '安装',
     update: '更新',

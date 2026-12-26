@@ -13,15 +13,18 @@
   import { ipc } from '../app/ipc'
   import { testHooks } from '../app/testHooks'
   import { contributionLabels, permissionLabel } from '../lib/extensions/labels'
-  import { categoryOrder, filterCatalog } from '../lib/extensions/catalog'
+  import {
+    buildCatalogConsent,
+    categoryOrder,
+    filterCatalog,
+    type CatalogConsentView,
+  } from '../lib/extensions/catalog'
   import type {
     CatalogCategory,
-    CatalogEntry,
+    CatalogEntryView,
     CatalogResponse,
-    CatalogRowState,
     Inspection,
     InstalledExtension,
-    StagedInspection,
   } from '../lib/extensions/types'
   import OptionsDialog from './OptionsDialog.svelte'
   import { THEMES, type Theme } from '../lib/theme/tokens'
@@ -36,13 +39,18 @@
   let query = $state('')
   let category = $state<CatalogCategory | 'all'>('all')
   let showIncompatible = $state(false)
-  let rowStates = $state<Record<string, CatalogRowState>>({})
-  let sheet = $state<{
-    path?: string
-    catalogToken?: string
-    catalogId?: string
-    inspection: Inspection
-  } | null>(null)
+  type RowState =
+    | { kind: 'idle' }
+    | { kind: 'confirming' }
+    | { kind: 'installing' }
+    | { kind: 'failed'; reason: string }
+
+  type InstallSheet =
+    | { kind: 'file'; path: string; inspection: Inspection }
+    | { kind: 'catalog'; consent: CatalogConsentView }
+
+  let rowStates = $state<Record<string, RowState>>({})
+  let sheet = $state<InstallSheet | null>(null)
   let error = $state<{ name: string; reason: string } | null>(null)
   let removing = $state<InstalledExtension | null>(null)
   let status = $state('')
@@ -54,15 +62,49 @@
   let browseTabEl = $state<HTMLButtonElement | null>(null)
   let destroyed = false
   let catalogReqSeq = 0
-  let stagingSeq = 0
 
   const filteredCatalog = $derived(
     catalog ? filterCatalog(catalog.entries, { query, category, showIncompatible }) : [],
   )
-  const rowStateOf = (id: string): CatalogRowState => rowStates[id] ?? { kind: 'idle' }
-  const setRowState = (id: string, next: CatalogRowState) => {
+  const rowStateOf = (id: string): RowState => rowStates[id] ?? { kind: 'idle' }
+  const setRowState = (id: string, next: RowState) => {
     rowStates = { ...rowStates, [id]: next }
   }
+  const formatSize = (bytes: number) =>
+    bytes >= 1024 * 1024
+      ? t.info.sizeMB((bytes / (1024 * 1024)).toFixed(1))
+      : t.info.sizeKB(String(Math.max(1, Math.round(bytes / 1024))))
+  const sheetView = $derived.by(() => {
+    if (!sheet) return null
+    if (sheet.kind === 'catalog') {
+      const { entry, updateFrom, permissions, optionalPermissions, downloadHost } = sheet.consent
+      return {
+        title: updateFrom
+          ? t.extSettings.updateTitle(entry.name, entry.version)
+          : t.extSettings.installTitle(entry.name),
+        updateFrom,
+        meta: [entry.version, entry.publisher, downloadHost, formatSize(entry.sizeBytes)]
+          .filter(Boolean)
+          .join(' · '),
+        description: entry.summary,
+        shown: permissions,
+        optionalShown: optionalPermissions,
+        adds: entry.contributesSummary,
+      }
+    }
+    const { manifest, update_from, new_permissions } = sheet.inspection
+    return {
+      title: update_from
+        ? t.extSettings.updateTitle(manifest.name, manifest.version)
+        : t.extSettings.installTitle(manifest.name),
+      updateFrom: update_from,
+      meta: [manifest.version, manifest.publisher].filter(Boolean).join(' · '),
+      description: manifest.description,
+      shown: update_from ? new_permissions : manifest.permissions,
+      optionalShown: update_from ? [] : (manifest.optionalPermissions ?? []),
+      adds: contributionLabels(manifest),
+    }
+  })
   const optional = (x: InstalledExtension) =>
     x.granted.filter(
       (p) => p.startsWith('network:') && (x.manifest.optionalPermissions ?? []).includes(p),
@@ -130,58 +172,22 @@
     ;(next === 'installed' ? installedTabEl : browseTabEl)?.focus()
   }
 
-  function discardCurrentSheetToken() {
-    const prev = sheet
-    if (prev?.catalogToken) {
-      void invoke('extension_catalog_discard', { token: prev.catalogToken })
-      if (prev.catalogId) setRowState(prev.catalogId, { kind: 'idle' })
+  function clearCatalogSheetState() {
+    if (sheet?.kind === 'catalog') {
+      setRowState(sheet.consent.entry.id, { kind: 'idle' })
     }
   }
 
-  async function stageCatalogEntry(entry: CatalogEntry) {
-    const seq = ++stagingSeq
-    setRowState(entry.id, { kind: 'downloading' })
-    try {
-      const staged = await invoke<StagedInspection>('extension_catalog_stage', { id: entry.id })
-      if (destroyed || seq !== stagingSeq) {
-        void invoke('extension_catalog_discard', { token: staged.token })
-        if (!destroyed) setRowState(entry.id, { kind: 'idle' })
-        return
-      }
-      if (staged.inspection.incompatible) {
-        await invoke('extension_catalog_discard', { token: staged.token })
-        if (destroyed) return
-        setRowState(entry.id, { kind: 'failed', reason: staged.inspection.incompatible })
-        error = { name: staged.inspection.manifest.name, reason: staged.inspection.incompatible }
-        return
-      }
-      discardCurrentSheetToken()
-      setRowState(entry.id, { kind: 'confirming', token: staged.token })
-      sheet = {
-        catalogToken: staged.token,
-        catalogId: entry.id,
-        inspection: staged.inspection,
-      }
-    } catch (e) {
-      if (destroyed) return
-      if (seq !== stagingSeq) {
-        setRowState(entry.id, { kind: 'idle' })
-        return
-      }
-      setRowState(entry.id, {
-        kind: 'failed',
-        reason: String((e as { message?: string }).message ?? e),
-      })
-    }
+  /** G1, P5: open consent directly from the verified catalog entry before any download. */
+  function openCatalogConsent(item: CatalogEntryView) {
+    clearCatalogSheetState()
+    setRowState(item.entry.id, { kind: 'confirming' })
+    sheet = { kind: 'catalog', consent: buildCatalogConsent(item, list) }
   }
 
-  async function closeSheet() {
-    const current = sheet
+  function closeSheet() {
+    clearCatalogSheetState()
     sheet = null
-    if (current?.catalogToken) {
-      await invoke('extension_catalog_discard', { token: current.catalogToken })
-      if (!destroyed && current.catalogId) setRowState(current.catalogId, { kind: 'idle' })
-    }
   }
 
   async function pickFile() {
@@ -197,9 +203,8 @@
         error = { name: inspection.manifest.name, reason: inspection.incompatible }
         return
       }
-      stagingSeq++
-      discardCurrentSheetToken()
-      sheet = { path, inspection }
+      clearCatalogSheetState()
+      sheet = { kind: 'file', path, inspection }
     } catch (e) {
       if (destroyed) return
       error = {
@@ -211,28 +216,35 @@
 
   async function install() {
     if (!sheet) return
-    const { path, catalogToken, catalogId, inspection } = sheet
+    const current = sheet
     sheet = null
-    if (catalogToken) {
-      if (catalogId) setRowState(catalogId, { kind: 'installing' })
+    if (current.kind === 'catalog') {
+      const { entry } = current.consent
+      setRowState(entry.id, { kind: 'installing' })
       try {
-        await invoke('extension_catalog_install', {
-          token: catalogToken,
-          granted: inspection.manifest.permissions,
+        await invoke('extension_catalog_install_entry', {
+          id: entry.id,
+          expectedVersion: entry.version,
+          expectedSha256: entry.sha256,
         })
-        if (catalogId) setRowState(catalogId, { kind: 'idle' })
-        status = t.extSettings.installed(inspection.manifest.name)
+        if (destroyed) return
+        setRowState(entry.id, { kind: 'idle' })
+        status = t.extSettings.installed(entry.name)
         await changed()
       } catch (e) {
+        if (destroyed) return
         const reason = String((e as { message?: string }).message ?? e)
-        if (catalogId) setRowState(catalogId, { kind: 'failed', reason })
-        error = { name: inspection.manifest.name, reason }
+        setRowState(entry.id, { kind: 'failed', reason })
+        error = { name: entry.name, reason }
       }
       return
     }
-    if (!path) return
-    await invoke('extension_install', { path, granted: inspection.manifest.permissions })
-    status = t.extSettings.installed(inspection.manifest.name)
+    await invoke('extension_install', {
+      path: current.path,
+      granted: current.inspection.manifest.permissions,
+    })
+    if (destroyed) return
+    status = t.extSettings.installed(current.inspection.manifest.name)
     await changed()
   }
 
@@ -289,9 +301,6 @@
     void ipc.settingGet('pinnedExtensions').then((v) => (pinned = JSON.parse(v ?? '[]')))
     return () => {
       destroyed = true
-      if (sheet?.catalogToken) {
-        void invoke('extension_catalog_discard', { token: sheet.catalogToken })
-      }
     }
   })
 </script>
@@ -551,10 +560,6 @@
                   <span class="plain">{t.extSettings.catalog.incompatibleBadge}</span>
                 {:else if item.state.kind === 'installedCurrent'}
                   <span class="plain">{t.extSettings.catalog.installedBadge}</span>
-                {:else if rs.kind === 'downloading'}
-                  <button type="button" class="btn small" disabled
-                    >{t.extSettings.catalog.downloading}</button
-                  >
                 {:else if rs.kind === 'installing'}
                   <button type="button" class="btn small" disabled
                     >{t.extSettings.catalog.installing}</button
@@ -563,15 +568,15 @@
                   <button
                     type="button"
                     class="btn small primary"
-                    disabled={rs.kind === 'confirming'}
-                    onclick={() => void stageCatalogEntry(e)}>{t.extSettings.update}</button
+                    disabled={catalogLoading || rs.kind === 'confirming'}
+                    onclick={() => openCatalogConsent(item)}>{t.extSettings.update}</button
                   >
                 {:else}
                   <button
                     type="button"
                     class="btn small primary"
-                    disabled={rs.kind === 'confirming'}
-                    onclick={() => void stageCatalogEntry(e)}>{t.extSettings.catalog.get}</button
+                    disabled={catalogLoading || rs.kind === 'confirming'}
+                    onclick={() => openCatalogConsent(item)}>{t.extSettings.catalog.get}</button
                   >
                 {/if}
               </div>
@@ -635,34 +640,17 @@
 {/if}
 
 <!-- G1: the install sheet (provisional). -->
-<Modal
-  label={sheet
-    ? sheet.inspection.update_from
-      ? t.extSettings.updateTitle(sheet.inspection.manifest.name, sheet.inspection.manifest.version)
-      : t.extSettings.installTitle(sheet.inspection.manifest.name)
-    : ''}
-  open={sheet !== null}
-  onclose={() => void closeSheet()}
-  width={480}
->
-  {#if sheet}
-    {@const i = sheet.inspection}
-    {@const shown = i.update_from ? i.new_permissions : i.manifest.permissions}
+<Modal label={sheetView?.title ?? ''} open={sheetView !== null} onclose={closeSheet} width={480}>
+  {#if sheetView}
     <div class="sheet" data-install-sheet>
-      <h2>
-        {i.update_from
-          ? t.extSettings.updateTitle(i.manifest.name, i.manifest.version)
-          : t.extSettings.installTitle(i.manifest.name)}
-      </h2>
-      <p class="meta">
-        {i.manifest.version}{i.manifest.publisher ? ` · ${i.manifest.publisher}` : ''}
-      </p>
-      {#if i.manifest.description}<p>{i.manifest.description}</p>{/if}
+      <h2>{sheetView.title}</h2>
+      <p class="meta">{sheetView.meta}</p>
+      {#if sheetView.description}<p>{sheetView.description}</p>{/if}
       <p class="unverified"><Icon name="warning" size={14} />{t.extSettings.notVerified}</p>
-      <h3>{i.update_from ? t.extSettings.newAccess : t.extSettings.canAccess}</h3>
-      {#if shown.length}
+      <h3>{sheetView.updateFrom ? t.extSettings.newAccess : t.extSettings.canAccess}</h3>
+      {#if sheetView.shown.length}
         <ul class="perms">
-          {#each shown as p (p)}
+          {#each sheetView.shown as p (p)}
             {@const l = permissionLabel(p)}
             <li class:warn={l.warn}>{l.label}</li>
           {/each}
@@ -670,16 +658,25 @@
       {:else}
         <p class="plain">{t.extSettings.noAccess}</p>
       {/if}
-      {#if !i.update_from && contributionLabels(i.manifest).length}
+      {#if sheetView.optionalShown.length}
+        <h3>{t.extSettings.optionalAccess}</h3>
+        <ul class="perms">
+          {#each sheetView.optionalShown as p (p)}
+            {@const l = permissionLabel(p)}
+            <li class:warn={l.warn}>{l.label}</li>
+          {/each}
+        </ul>
+      {/if}
+      {#if !sheetView.updateFrom && sheetView.adds.length}
         <h3>{t.extSettings.adds}</h3>
-        <p>{contributionLabels(i.manifest).join(' · ')}</p>
+        <p>{sheetView.adds.join(' · ')}</p>
       {/if}
       <div class="buttons">
-        <button type="button" class="btn" onclick={() => void closeSheet()}
-          >{i.update_from ? t.extSettings.keepCurrent : t.extSettings.cancel}</button
+        <button type="button" class="btn" onclick={closeSheet}
+          >{sheetView.updateFrom ? t.extSettings.keepCurrent : t.extSettings.cancel}</button
         >
         <button type="button" class="btn primary" onclick={() => void install()}
-          >{i.update_from ? t.extSettings.update : t.extSettings.installButton}</button
+          >{sheetView.updateFrom ? t.extSettings.update : t.extSettings.installButton}</button
         >
       </div>
     </div>

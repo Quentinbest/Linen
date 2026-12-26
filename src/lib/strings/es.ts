@@ -155,6 +155,7 @@ export const es: Messages = {
     notVerified:
       'Linen no la ha verificado. Instala extensiones solo de personas en las que confíes.',
     newAccess: 'Acceso nuevo',
+    optionalAccess: 'Puede pedir conectarse a',
     cancel: 'Cancelar',
     installButton: 'Instalar',
     update: 'Actualizar',

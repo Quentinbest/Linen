@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { categoryOrder, filterCatalog } from './catalog'
-import type { CatalogCategory, CatalogEntryView, EntryInstallState } from './types'
+import { buildCatalogConsent, catalogDownloadHost, categoryOrder, filterCatalog } from './catalog'
+import type {
+  CatalogCategory,
+  CatalogEntryView,
+  EntryInstallState,
+  InstalledExtension,
+} from './types'
 
 function makeItem(
   overrides: Partial<CatalogEntryView['entry']> & {
@@ -118,5 +123,77 @@ describe('filterCatalog', () => {
       showIncompatible: true,
     })
     expect(byCategory.map((x) => x.entry.id)).toEqual(['org.example.future'])
+  })
+})
+
+describe('buildCatalogConsent', () => {
+  it('extracts download host from valid URLs and returns null for malformed URLs', () => {
+    expect(catalogDownloadHost('https://releases.example.org/ext.linenext')).toBe(
+      'releases.example.org',
+    )
+    expect(catalogDownloadHost('http://127.0.0.1:8123/dict.linenext')).toBe('127.0.0.1:8123')
+    expect(catalogDownloadHost('not a url')).toBeNull()
+  })
+
+  it('builds a fresh-install consent view directly from the verified catalog entry', () => {
+    const item = makeItem({
+      id: 'org.example.wiktionary',
+      name: 'Wiktionary Lookup',
+      category: 'lookup',
+      downloadUrl: 'https://cdn.example.org/wiktionary.linenext',
+      sizeBytes: 4096,
+      permissions: ['book.selection', 'network:en.wiktionary.org'],
+      optionalPermissions: ['network:fr.wiktionary.org'],
+    })
+    const consent = buildCatalogConsent(item, [])
+    expect(consent.updateFrom).toBeNull()
+    expect(consent.downloadHost).toBe('cdn.example.org')
+    expect(consent.permissions).toEqual(['book.selection', 'network:en.wiktionary.org'])
+    expect(consent.optionalPermissions).toEqual(['network:fr.wiktionary.org'])
+  })
+
+  it('shows only newly requested permissions when updating an installed extension', () => {
+    const item = makeItem(
+      {
+        id: 'org.example.wiktionary',
+        name: 'Wiktionary Lookup',
+        category: 'lookup',
+        version: '2.0.0',
+        permissions: ['book.selection', 'book.text'],
+        optionalPermissions: ['network:en.wiktionary.org', 'network:de.wiktionary.org'],
+      },
+      { kind: 'updateAvailable', installedVersion: '1.0.0' },
+    )
+    const installed: InstalledExtension[] = [
+      {
+        manifest: {
+          id: 'org.example.wiktionary',
+          version: '1.0.0',
+          name: 'Wiktionary Lookup',
+          description: '',
+          engines: { linen: '^1.0' },
+          activation: [],
+          contributes: {
+            commands: [],
+            selectionActions: [],
+            navigatorTabs: [],
+            themes: [],
+            exporters: [],
+          },
+          permissions: ['book.selection'],
+          optionalPermissions: ['network:en.wiktionary.org'],
+        },
+        enabled: true,
+        granted: ['book.selection', 'network:en.wiktionary.org'],
+        builtin: false,
+        incompatible: null,
+        suspended: false,
+        crashes: [],
+      },
+    ]
+    const consent = buildCatalogConsent(item, installed)
+    expect(consent.updateFrom).toBe('1.0.0')
+    expect(consent.permissions).toEqual(['book.text'])
+    expect(consent.optionalPermissions).toEqual(['network:de.wiktionary.org'])
   })
 })

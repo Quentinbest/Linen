@@ -149,6 +149,7 @@ export const ja: Messages = {
     notVerified:
       'Linen による検証は行われていません。信頼できる人の機能拡張だけをインストールしてください。',
     newAccess: '新しいアクセス',
+    optionalAccess: '接続の許可を求める場合がある先',
     cancel: 'キャンセル',
     installButton: 'インストール',
     update: 'アップデート',
