@@ -1022,6 +1022,11 @@
   function openNoteInPlace() {
     if (!note) return
     const n = note
+    // Clear `note` before closing the peek so the close-peek $effect does not
+    // refocus the marker (on WebKit 27, focus({ preventScroll: true }) inside a
+    // multicol iframe still scrolls the viewport back to the marker's page).
+    n.marker.classList.remove('linen-peek-marker')
+    note = null
     if (location) pushJump(location, 'link')
     dispatch({ type: 'closeFloating' })
     void engine?.openNoteInPlace(n)

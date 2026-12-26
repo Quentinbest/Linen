@@ -467,6 +467,7 @@ extern "C" {
     fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
     fn CGEventGetLocation(event: *mut std::ffi::c_void) -> CGPoint;
     fn CGEventSetLocation(event: *mut std::ffi::c_void, point: CGPoint);
+    fn CGEventSetIntegerValueField(event: *mut std::ffi::c_void, field: u32, value: i64);
     fn CGEventPostToPid(pid: i32, event: *mut std::ffi::c_void);
     fn CGEventPost(tap: u32, event: *mut std::ffi::c_void);
     fn CGWarpMouseCursorPosition(point: CGPoint) -> i32;
@@ -490,12 +491,20 @@ fn screen_point<R: Runtime>(
     })
 }
 
+/// kCGMouseEventNumber, kCGMouseEventClickState
+const MOUSE_EVENT_NUMBER: u32 = 0;
+const MOUSE_EVENT_CLICK_STATE: u32 = 1;
+
 /// Post a mouse event of `kind` (a CGEventType) at `point`, through the HID tap.
 fn post_mouse(kind: u32, point: CGPoint) {
     // SAFETY: CoreGraphics creates the event; it is posted and released.
     unsafe {
         let event = CGEventCreateMouseEvent(std::ptr::null(), kind, point, 0);
         if !event.is_null() {
+            if kind == MOUSE_DOWN || kind == MOUSE_UP || kind == 6 {
+                CGEventSetIntegerValueField(event, MOUSE_EVENT_CLICK_STATE, 1);
+                CGEventSetIntegerValueField(event, MOUSE_EVENT_NUMBER, 1);
+            }
             CGEventPost(HID_TAP, event);
             CFRelease(event);
         }
@@ -577,7 +586,7 @@ pub fn spike_mouse<R: Runtime>(
 /// top-left), in steps, through the HID tap: what a person resizing the window by its
 /// corner does. AppKit's minimum size limits this, not a programmatic resize.
 #[tauri::command]
-pub fn spike_mouse_drag<R: Runtime>(
+pub async fn spike_mouse_drag<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     from: (f64, f64),
     to: (f64, f64),
@@ -585,24 +594,36 @@ pub fn spike_mouse_drag<R: Runtime>(
     const DRAGGED: u32 = 6; // kCGEventLeftMouseDragged
     let start = screen_point(&window, from.0, from.1)?;
     let end = screen_point(&window, to.0, to.1)?;
-    post_mouse(MOUSE_MOVED, start);
-    std::thread::sleep(Duration::from_millis(100));
-    post_mouse(MOUSE_DOWN, start);
-    const STEPS: u32 = 20;
-    for i in 1..=STEPS {
-        let t = f64::from(i) / f64::from(STEPS);
-        std::thread::sleep(Duration::from_millis(16));
-        post_mouse(
-            DRAGGED,
-            CGPoint {
-                x: start.x + (end.x - start.x) * t,
-                y: start.y + (end.y - start.y) * t,
-            },
-        );
-    }
-    std::thread::sleep(Duration::from_millis(100));
-    post_mouse(MOUSE_UP, end);
-    Ok(())
+    // Run the drag off the AppKit main thread so NSWindow's live resize tracking
+    // loop can actually run while MOUSE_MOVED, MOUSE_DOWN, DRAGGED, and MOUSE_UP arrive.
+    tauri::async_runtime::spawn_blocking(move || {
+        let approach = CGPoint {
+            x: start.x + (end.x - start.x).signum() * 6.0,
+            y: start.y + (end.y - start.y).signum() * 6.0,
+        };
+        post_mouse(MOUSE_MOVED, approach);
+        std::thread::sleep(Duration::from_millis(50));
+        post_mouse(MOUSE_MOVED, start);
+        std::thread::sleep(Duration::from_millis(120));
+        post_mouse(MOUSE_DOWN, start);
+        std::thread::sleep(Duration::from_millis(40));
+        const STEPS: u32 = 20;
+        for i in 1..=STEPS {
+            let t = f64::from(i) / f64::from(STEPS);
+            std::thread::sleep(Duration::from_millis(16));
+            post_mouse(
+                DRAGGED,
+                CGPoint {
+                    x: start.x + (end.x - start.x) * t,
+                    y: start.y + (end.y - start.y) * t,
+                },
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        post_mouse(MOUSE_UP, end);
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// What this process's AppKit makes of the scroll-bar setting: `preferredScrollerStyle`

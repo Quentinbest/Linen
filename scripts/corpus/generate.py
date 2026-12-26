@@ -346,7 +346,8 @@ def note_books():
              "sail about a little and see the watery part of the world. ").split()
     paras, notes = [], []
     for i in range(1, 25):
-        text = " ".join(words[(i * 7) % len(words):] + words[:(i * 7) % len(words)])
+        rotated = words[(i * 7) % len(words):] + words[:(i * 7) % len(words)]
+        text = " ".join(rotated[:34])
         paras.append(f'<p>{text} <a epub:type="noteref" role="doc-noteref" id="ref-{i}" '
                      f'href="#fn-{i}">{i}</a> {text}</p>')
         body = f"Footnote {i}: a short note about paragraph {i}."
