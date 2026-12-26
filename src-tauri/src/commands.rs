@@ -505,6 +505,25 @@ fn read_entry_slice<R: std::io::Read + std::io::Seek>(
     Ok(buf)
 }
 
+/// Serve one HTTP request on BOOK_SCHEME, honoring HTTP Range only on GET
+/// (RFC 9110 §14.2: HEAD ignores Range and strips the response body).
+pub fn serve_book_media_request(
+    state: &AppState,
+    method: &tauri::http::Method,
+    path: &str,
+    range: Option<&str>,
+) -> tauri::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let is_head = *method == tauri::http::Method::HEAD;
+    let effective_range = if is_head { None } else { range };
+    let response = serve_book_media(state, path, effective_range);
+    if is_head {
+        let (parts, _) = response.into_parts();
+        tauri::http::Response::from_parts(parts, std::borrow::Cow::Borrowed(&[][..]))
+    } else {
+        response
+    }
+}
+
 /// Serve one request on BOOK_SCHEME (§6.4 memory, EPUB 3 media playback).
 pub fn serve_book_media(
     state: &AppState,
@@ -1448,7 +1467,7 @@ mod quit_tests {
 mod book_scheme_tests {
     use super::{
         entry_limit, media_type, parse_book_path, parse_byte_range, read_entry, serve_book_media,
-        AppState, ByteRange, MAX_ENTRY_BYTES,
+        serve_book_media_request, AppState, ByteRange, MAX_ENTRY_BYTES,
     };
     use crate::epub::MAX_TEXT_ENTRY_BYTES;
     use std::io::{Cursor, Write};
@@ -1746,6 +1765,21 @@ mod book_scheme_tests {
         assert_eq!(empty_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(empty_range.headers()["Content-Range"], "bytes */0");
         assert_eq!(empty_range.headers()["Accept-Ranges"], "bytes");
+
+        // RFC 9110 §14.2: HEAD ignores Range (both in-bounds and out-of-bounds) and strips body.
+        for hdr in [None, Some("bytes=0-9"), Some("bytes=99999-")] {
+            let head = serve_book_media_request(
+                &state,
+                &tauri::http::Method::HEAD,
+                "/book-1/OEBPS/audio.mp3",
+                hdr,
+            );
+            assert_eq!(head.status(), StatusCode::OK, "HEAD {hdr:?}");
+            assert_eq!(head.headers()["Accept-Ranges"], "bytes");
+            assert_eq!(head.headers()["Content-Length"], "100");
+            assert!(head.headers().get("Content-Range").is_none());
+            assert!(head.body().is_empty());
+        }
     }
 
     #[test]

@@ -27,8 +27,8 @@ pub fn run() {
             |ctx, request, responder| {
                 use tauri::Manager;
                 let app = ctx.app_handle().clone();
+                let method = request.method().clone();
                 let path = request.uri().path().to_string();
-                let is_head = request.method() == tauri::http::Method::HEAD;
                 let range = request
                     .headers()
                     .get(tauri::http::header::RANGE)
@@ -36,16 +36,12 @@ pub fn run() {
                     .map(str::to_owned);
                 tauri::async_runtime::spawn_blocking(move || {
                     let state = app.state::<commands::AppState>();
-                    let response = commands::serve_book_media(&state, &path, range.as_deref());
-                    let response = if is_head {
-                        let (parts, _) = response.into_parts();
-                        tauri::http::Response::from_parts(
-                            parts,
-                            std::borrow::Cow::Borrowed(&[][..]),
-                        )
-                    } else {
-                        response
-                    };
+                    let response = commands::serve_book_media_request(
+                        &state,
+                        &method,
+                        &path,
+                        range.as_deref(),
+                    );
                     responder.respond(response);
                 });
             },
