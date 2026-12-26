@@ -275,4 +275,37 @@ describe('B8 runScrollSlide race guard', () => {
     expect(placed).toEqual([1])
     expect(busyLog).toEqual([true])
   })
+
+  it('preserves existing slots when loadUnit rejects during a recycled slide', async () => {
+    const state = {
+      closed: false,
+      mode: 'scroll',
+      seq: 9,
+      slots: [
+        { id: 'A', view: 'vA' },
+        { id: 'B', view: 'vB' },
+        { id: 'C', view: 'vC' },
+      ] as FakeSlot[],
+    }
+    const placed: number[] = []
+    const busyLog: boolean[] = []
+
+    await expect(
+      runScrollSlide({
+        index: 2,
+        readState: () => state,
+        adjacentUnit: () => 'D',
+        pickView: (slots) => ({ view: slots[0].view, recycled: true }),
+        loadUnit: async () => {
+          throw new Error('damaged chapter')
+        },
+        placeSlots: (anchor) => placed.push(anchor),
+        setBusy: (b) => busyLog.push(b),
+      }),
+    ).rejects.toThrow('damaged chapter')
+
+    expect(state.slots.map((s) => s.id)).toEqual(['A', 'B', 'C'])
+    expect(placed).toEqual([])
+    expect(busyLog).toEqual([true, false])
+  })
 })
