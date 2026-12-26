@@ -86,7 +86,9 @@ export class BookSearch {
     options: SearchOptions = {},
   ): () => void {
     const id = this.#nextId++
+    const prevWasRegex = this.#active?.regex ?? false
     this.#clearWatchdog()
+    if (prevWasRegex) this.#respawn()
     this.#started = performance.now()
     this.timings = { saved: 0, first: 0, done: 0, painted: 0 }
     const order = searchOrder(
@@ -126,10 +128,17 @@ export class BookSearch {
     this.#syncWatchdog()
     return () => {
       if (this.#closed || this.#active?.id !== id) return
+      const wasRegex = this.#active.regex
       this.#clearWatchdog()
       this.#active = null
       this.#handler = null
-      this.#post({ type: 'cancel' })
+      if (wasRegex) {
+        // A wedged regex blocks the worker thread synchronously so `cancel` cannot
+        // interrupt it; terminate and respawn so the next search never stalls.
+        this.#respawn()
+      } else {
+        this.#post({ type: 'cancel' })
+      }
     }
   }
 

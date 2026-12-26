@@ -191,7 +191,7 @@ describe('BookSearch ReDoS watchdog and worker respawn', () => {
       expect(terminated).toBe(false)
       expect(emitted.at(-1)).toEqual({ type: 'done', id: 1, searched: 3, total: 3 })
 
-      // Cancelling an active regex query clears the watchdog so no timedOut event arrives later.
+      // Cancelling an active regex query clears the watchdog and respawns the worker so no timedOut event arrives later.
       const afterCancel: SearchEvent[] = []
       const cancel = search.search('wh\\w+', 0, (events) => afterCancel.push(...events), {
         regex: true,
@@ -199,7 +199,7 @@ describe('BookSearch ReDoS watchdog and worker respawn', () => {
       cancel()
       await new Promise((r) => setTimeout(r, 80))
       expect(afterCancel).toEqual([])
-      expect(terminated).toBe(false)
+      expect(terminated).toBe(true)
     } finally {
       search.close()
     }
@@ -434,6 +434,84 @@ describe('BookSearch ReDoS watchdog and worker respawn', () => {
     } finally {
       search.close()
       await Promise.all(liveWorkers.map((w) => w.terminate()))
+    }
+  })
+
+  it('respawns a potentially wedged worker when cancelling a regex before watchdogMs', async () => {
+    vi.spyOn(ipc, 'searchTextGet').mockResolvedValue([[0, 'Call me Ishmael.']])
+    vi.spyOn(ipc, 'searchTextPut').mockResolvedValue(undefined)
+
+    const spawned: { terminated: boolean; wedged: boolean; session: SearchSession }[] = []
+    const createWorker = (): SearchWorker => {
+      const state = { terminated: false, wedged: false, session: new SearchSession() }
+      spawned.push(state)
+      const worker: SearchWorker = {
+        onmessage: null,
+        postMessage(msg: SearchRequest) {
+          if (state.terminated || state.wedged) return
+          if (msg.type === 'add') {
+            const events = state.session.add(msg.chapters)
+            if (events.length) {
+              queueMicrotask(() => {
+                if (!state.terminated) {
+                  worker.onmessage?.({ data: events } as MessageEvent<SearchEvent[]>)
+                }
+              })
+            }
+            return
+          }
+          if (msg.type === 'cancel') {
+            state.session.cancel()
+            return
+          }
+          if (msg.options?.regex && msg.query === '(a+)+$') {
+            // Worker is synchronously stuck in backtracking and cannot process cancel or later messages.
+            state.wedged = true
+            return
+          }
+          const events = state.session.search(msg.id, msg.query, msg.order, msg.options)
+          if (events.length) {
+            queueMicrotask(() => {
+              if (!state.terminated) {
+                worker.onmessage?.({ data: events } as MessageEvent<SearchEvent[]>)
+              }
+            })
+          }
+        },
+        terminate() {
+          state.terminated = true
+        },
+      }
+      return worker
+    }
+
+    const search = new BookSearch('cancel-regex-book', makeBook(['']), {
+      watchdogMs: 5_000,
+      createWorker,
+    })
+
+    try {
+      const cancelRegex = search.search('(a+)+$', 0, () => {}, { regex: true })
+      // Cancel well before watchdogMs (e.g. user toggles regex off or edits query).
+      await Promise.resolve()
+      cancelRegex()
+
+      expect(spawned).toHaveLength(2)
+      expect(spawned[0].terminated).toBe(true)
+      expect(spawned[1].terminated).toBe(false)
+
+      // Subsequent plain-text search runs immediately on the fresh worker.
+      const events: SearchEvent[] = []
+      await new Promise<void>((resolve) => {
+        search.search('Ishmael', 0, (batch) => {
+          events.push(...batch)
+          if (batch.some((e) => e.type === 'done')) resolve()
+        })
+      })
+      expect(events.filter((e) => e.type === 'chapter')).toHaveLength(1)
+      expect(events.at(-1)).toMatchObject({ type: 'done', searched: 1, total: 1 })
+    } finally {
+      search.close()
     }
   })
 })
