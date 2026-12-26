@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub const STORAGE_QUOTA: usize = 10 << 20;
 /// A package's files, unpacked.
 pub const MAX_PACKAGE: u64 = 20 << 20;
+/// Maximum number of entries in an extension package.
+pub const MAX_PACKAGE_ENTRIES: usize = 500;
 const MAX_MANIFEST: u64 = 64 << 10;
 /// net.fetch responses (the body goes to the extension as text).
 const MAX_RESPONSE: u64 = 5 << 20;
@@ -95,6 +97,11 @@ fn read_package(path: &Path) -> Result<(Manifest, zip::ZipArchive<std::fs::File>
     let file = std::fs::File::open(path)?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|_| ExtError::Invalid("this is not an extension package (.linenext)".into()))?;
+    if zip.len() > MAX_PACKAGE_ENTRIES {
+        return Err(ExtError::Invalid(format!(
+            "the package has more than {MAX_PACKAGE_ENTRIES} entries"
+        )));
+    }
     crate::epub::validate_archive(&mut zip)
         .map_err(|e| ExtError::Invalid(format!("the package is unsafe: {e:?}")))?;
     let mut total = 0u64;
@@ -105,7 +112,7 @@ fn read_package(path: &Path) -> Result<(Manifest, zip::ZipArchive<std::fs::File>
         if entry.is_dir() {
             continue;
         }
-        total += entry.size();
+        total = total.saturating_add(entry.size());
         // validate_archive above has refused a name that can't be read.
         let name = entry.name().map_err(|e| ExtError::Invalid(e.to_string()))?;
         let ext = name
@@ -204,11 +211,29 @@ pub fn inspect(store: &Store, path: &Path) -> Result<Inspection, ExtError> {
 
 /// Unpack into `<extensions>/<id>`, replacing an older version only once the new one is out.
 fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, dir: &Path, id: &str) -> Result<(), ExtError> {
+    if zip.len() > MAX_PACKAGE_ENTRIES {
+        return Err(ExtError::Invalid(format!(
+            "the package has more than {MAX_PACKAGE_ENTRIES} entries"
+        )));
+    }
     // Names starting with a dot are never valid extension IDs (`valid_id`), so the
     // staging and backup folders cannot be another extension's package.
     let staging = dir.join(format!(".installing-{id}"));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
+
+    // Clean up `.installing-<id>` on any failure or early return.
+    struct StagingGuard(Option<PathBuf>);
+    impl Drop for StagingGuard {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+    }
+    let mut guard = StagingGuard(Some(staging.clone()));
+
+    let mut total_written: u64 = 0;
     for i in 0..zip.len() {
         let mut entry = zip
             .by_index(i)
@@ -224,8 +249,13 @@ fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, dir: &Path, id: &str) -> Res
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let remaining = MAX_PACKAGE.saturating_sub(total_written);
         let mut out = std::fs::File::create(&dest)?;
-        std::io::copy(&mut (&mut entry).take(MAX_PACKAGE), &mut out)?;
+        let copied = std::io::copy(&mut (&mut entry).take(remaining + 1), &mut out)?;
+        total_written = total_written.saturating_add(copied);
+        if total_written > MAX_PACKAGE {
+            return Err(ExtError::Invalid("the package is larger than 20 MB".into()));
+        }
     }
     let target = dir.join(id);
     let old = dir.join(format!(".old-{id}"));
@@ -233,7 +263,13 @@ fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, dir: &Path, id: &str) -> Res
     if target.exists() {
         std::fs::rename(&target, &old)?;
     }
-    std::fs::rename(&staging, &target)?;
+    if let Err(e) = std::fs::rename(&staging, &target) {
+        if old.exists() {
+            let _ = std::fs::rename(&old, &target);
+        }
+        return Err(e.into());
+    }
+    guard.0 = None;
     let _ = std::fs::remove_dir_all(&old);
     Ok(())
 }
@@ -1187,5 +1223,126 @@ mod tests {
         assert_eq!(network(&store), ["network:api.example.com"]);
         revoke_optional(&store, &dir, id, "api.example.com").unwrap();
         assert!(network(&store).is_empty());
+    }
+
+    #[test]
+    fn rejects_package_with_more_than_500_entries_and_cleans_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Extensions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let path = tmp.path().join("many.linenext");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            w.start_file("manifest.json", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(manifest("1.0.0", "").as_bytes()).unwrap();
+            w.start_file("main.js", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b"1").unwrap();
+            for i in 0..500 {
+                w.start_file(format!("f{i}.js"), SimpleFileOptions::default())
+                    .unwrap();
+                w.write_all(b"0").unwrap();
+            }
+            w.finish().unwrap();
+        }
+        assert!(inspect(&store, &path).is_err());
+        assert!(install(&mut store, &dir, &path, &[]).is_err());
+        assert!(!dir.join(".installing-org.example.dictionary").exists());
+        assert!(list(&store, &dir).unwrap().is_empty());
+    }
+
+    /// Patch every local file header and central directory entry whose uncompressed size matches
+    /// `real_size` to `spoofed_size` so header-only checks underestimate the decompressed payload.
+    fn spoof_zip_uncompressed_sizes(bytes: &mut [u8], real_size: u32, spoofed_size: u32) {
+        let real = real_size.to_le_bytes();
+        let spoofed = spoofed_size.to_le_bytes();
+        let mut i = 0;
+        while i + 30 <= bytes.len() {
+            if &bytes[i..i + 4] == b"PK\x03\x04" && bytes[i + 22..i + 26] == real {
+                bytes[i + 22..i + 26].copy_from_slice(&spoofed);
+            } else if i + 46 <= bytes.len()
+                && &bytes[i..i + 4] == b"PK\x01\x02"
+                && bytes[i + 24..i + 28] == real
+            {
+                bytes[i + 24..i + 28].copy_from_slice(&spoofed);
+            }
+            i += 1;
+        }
+    }
+
+    #[test]
+    fn rejects_cumulative_unpack_overflow_and_cleans_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Extensions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = tmp.path().join("cumulative.linenext");
+
+        // 3 entries of 8 MiB each: individually under MAX_PACKAGE (20 MiB), cumulatively 24 MiB.
+        let chunk_size: usize = 8 << 20;
+        let payload = vec![b'a'; chunk_size];
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("manifest.json", opts).unwrap();
+            w.write_all(manifest("1.0.0", "").as_bytes()).unwrap();
+            w.start_file("main.js", opts).unwrap();
+            w.write_all(b"1").unwrap();
+            for n in 0..3 {
+                w.start_file(format!("part{n}.js"), opts).unwrap();
+                w.write_all(&payload).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let err = unpack(&mut zip, &dir, "org.example.dictionary").unwrap_err();
+        assert!(
+            err.to_string().contains("20 MB"),
+            "expected 20 MB cap error, got: {err}"
+        );
+        assert!(
+            !dir.join(".installing-org.example.dictionary").exists(),
+            "staging dir must be cleaned up on cumulative unpack overflow"
+        );
+        assert!(!dir.join("org.example.dictionary").exists());
+    }
+
+    #[test]
+    fn rejects_cumulative_unpack_overflow_with_spoofed_headers_and_cleans_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("Extensions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let path = tmp.path().join("bomb.linenext");
+
+        let chunk_size: usize = 8 << 20; // 8 MiB each; 3 entries = 24 MiB > MAX_PACKAGE (20 MiB)
+        let payload = vec![b'a'; chunk_size];
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut cursor);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("manifest.json", opts).unwrap();
+            w.write_all(manifest("1.0.0", "").as_bytes()).unwrap();
+            w.start_file("main.js", opts).unwrap();
+            w.write_all(b"1").unwrap();
+            for n in 0..3 {
+                w.start_file(format!("part{n}.js"), opts).unwrap();
+                w.write_all(&payload).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let mut raw = cursor.into_inner();
+        spoof_zip_uncompressed_sizes(&mut raw, chunk_size as u32, 100);
+        std::fs::write(&path, &raw).unwrap();
+
+        assert!(install(&mut store, &dir, &path, &[]).is_err());
+        assert!(
+            !dir.join(".installing-org.example.dictionary").exists(),
+            "staging dir must be cleaned up on unpack failure"
+        );
+        assert!(list(&store, &dir).unwrap().is_empty());
     }
 }
