@@ -1106,6 +1106,9 @@ export class ReaderEngine {
   /** N9 “Open note in place”: go to the note, showing it if it was taken out of the flow. */
   async openNoteInPlace(note: NoteEvent) {
     note.note?.removeAttribute('data-linen-footnote')
+    // Re-expand the paginator's iframe width before scrolling to a newly revealed
+    // footnote at the end of the chapter.
+    this.#current.renderer?.render?.()
     await this.#navigate(note.href)
   }
 
