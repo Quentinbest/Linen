@@ -5,6 +5,7 @@
 
 import {
   INVALID_PATTERN,
+  MAX_CHAPTER_MATCHES,
   indexChapter,
   parseQuery,
   searchChapter,
@@ -15,10 +16,21 @@ import {
   type SearchOptions,
 } from './search'
 
+/** Cap cumulative matches across a book so dense queries stop early (item 39). */
+export const MAX_BOOK_MATCHES = 2_000
+
 export type SearchEvent =
-  | { type: 'chapter'; id: number; index: number; matches: Match[] }
+  | { type: 'chapter'; id: number; index: number; matches: Match[]; truncated?: boolean }
   | { type: 'progress'; id: number; searched: number; total: number }
-  | { type: 'done'; id: number; searched: number; total: number; invalid?: boolean }
+  | {
+      type: 'done'
+      id: number
+      searched: number
+      total: number
+      invalid?: boolean
+      truncated?: boolean
+      timedOut?: boolean
+    }
 
 interface Active {
   id: number
@@ -27,6 +39,8 @@ interface Active {
   order: number[]
   next: number
   scanned: Set<number>
+  found: number
+  truncated: boolean
 }
 
 export class SearchSession {
@@ -53,7 +67,7 @@ export class SearchSession {
       this.#active = null
       return [{ type: 'done', id, searched: 0, total: 0, ...(query ? { invalid: true } : {}) }]
     }
-    this.#active = { id, query, order, next: 0, scanned: new Set() }
+    this.#active = { id, query, order, next: 0, scanned: new Set(), found: 0, truncated: false }
     return this.#advance()
   }
 
@@ -68,18 +82,42 @@ export class SearchSession {
     const events: SearchEvent[] = []
     // Results go out in order: stop at the first chapter that is not indexed yet.
     while (a.next < a.order.length) {
+      const remaining = MAX_BOOK_MATCHES - a.found
+      if (remaining <= 0) {
+        a.truncated = true
+        break
+      }
       const chapter = this.#chapters.get(a.order[a.next])
       if (!chapter) break
-      const results = searchChapter(chapter, a.query)
+      const results = searchChapter(chapter, a.query, Math.min(MAX_CHAPTER_MATCHES, remaining))
       a.scanned.add(chapter.index)
-      if (results.matches.length)
-        events.push({ type: 'chapter', id: a.id, index: chapter.index, matches: results.matches })
+      a.found += results.matches.length
+      if (results.truncated) a.truncated = true
+      if (results.matches.length) {
+        events.push({
+          type: 'chapter',
+          id: a.id,
+          index: chapter.index,
+          matches: results.matches,
+          ...(results.truncated ? { truncated: true } : {}),
+        })
+      }
       a.next++
+      if (a.found >= MAX_BOOK_MATCHES && a.next < a.order.length) {
+        a.truncated = true
+        break
+      }
     }
     const total = a.order.length
     const searched = a.scanned.size
-    if (a.next >= total) {
-      events.push({ type: 'done', id: a.id, searched, total })
+    if (a.next >= total || a.found >= MAX_BOOK_MATCHES) {
+      events.push({
+        type: 'done',
+        id: a.id,
+        searched,
+        total,
+        ...(a.truncated ? { truncated: true } : {}),
+      })
       this.#active = null
     } else events.push({ type: 'progress', id: a.id, searched, total })
     return events

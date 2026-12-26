@@ -343,6 +343,9 @@ export const es: Messages = {
     count: (n: number, chapters: number) =>
       `${plural(n, { one: `${n} resultado`, other: `${n} resultados` })} en ${plural(chapters, { one: `${chapters} capítulo`, other: `${chapters} capítulos` })}`,
     soFar: 'por ahora',
+    limited: 'primeros resultados',
+    timedOut: 'detenida antes',
+    timedOutEmpty: 'La búsqueda tardó demasiado. Prueba con un patrón más sencillo.',
     searching: (n: number, of: number) => `Buscando en el capítulo ${n} de ${of}`,
     showAll: (n: number) => `Mostrar los ${n}`,
     none: (q: string) => `No hay resultados para “${q}”`,

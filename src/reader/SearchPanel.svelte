@@ -121,7 +121,13 @@
     <div class="status" aria-live="polite">
       <div class="count">
         <span class="total">{t.search.count(search.count, chapters)}</span>
-        {#if search.running}<span class="sofar">{t.search.soFar}</span>{/if}
+        {#if search.running}
+          <span class="sofar">{t.search.soFar}</span>
+        {:else if search.timedOut}
+          <span class="sofar">{t.search.timedOut}</span>
+        {:else if search.truncated}
+          <span class="sofar">{t.search.limited}</span>
+        {/if}
       </div>
       {#if search.running}
         <div class="progress">
@@ -175,7 +181,11 @@
     {:else}
       {#if search.query.trim() && search.settled}
         <p class="empty">
-          {search.invalid ? t.search.invalid : t.search.none(search.query.trim())}
+          {search.invalid
+            ? t.search.invalid
+            : search.timedOut
+              ? t.search.timedOutEmpty
+              : t.search.none(search.query.trim())}
         </p>
       {/if}
     {/each}

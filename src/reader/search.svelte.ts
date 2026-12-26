@@ -33,6 +33,10 @@ export class SearchState {
   regex = $state(false)
   /** The regular expression doesn't parse. */
   invalid = $state(false)
+  /** Results hit the per-chapter or per-book match cap. */
+  truncated = $state(false)
+  /** The search worker hit the ReDoS watchdog timeout and was restarted. */
+  timedOut = $state(false)
   #cancel: (() => void) | null = null
   #timer = 0
 
@@ -84,6 +88,8 @@ export class SearchState {
     this.active = null
     this.searched = 0
     this.invalid = false
+    this.truncated = false
+    this.timedOut = false
     const book = this.book()
     if (!book || !this.query.trim()) {
       this.running = false
@@ -115,6 +121,8 @@ export class SearchState {
         this.running = false
         this.settled = true
         this.invalid = !!last.invalid
+        this.truncated = !!last.truncated
+        this.timedOut = !!last.timedOut
       }
     }
     this.changed()

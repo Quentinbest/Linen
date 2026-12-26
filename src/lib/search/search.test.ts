@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalize } from './normalize'
 import {
+  MAX_CHAPTER_MATCHES,
   indexChapter,
   parseQuery,
   searchBook,
@@ -136,5 +137,34 @@ describe('CJK normalisation', () => {
   it('folds decomposed Latin diacritics', () => {
     expect(find('Café noir', 'café')).toEqual(['Café'])
     expect(find('Café noir', '"Café"')).toEqual(['Café'])
+  })
+})
+
+describe('per-chapter match cap (MAX_CHAPTER_MATCHES)', () => {
+  it('caps plain search matches per chapter at MAX_CHAPTER_MATCHES (500) and reports truncated', () => {
+    expect(MAX_CHAPTER_MATCHES).toBe(500)
+    const text = Array.from({ length: 650 }, () => 'whale').join(' ')
+    const chapter = indexChapter({ index: 0, text })
+    const res = searchChapter(chapter, parseQuery('whale')!)
+    expect(res.matches).toHaveLength(MAX_CHAPTER_MATCHES)
+    expect(res.truncated).toBe(true)
+  })
+
+  it('caps regex search matches per chapter at MAX_CHAPTER_MATCHES (500) and reports truncated', () => {
+    const text = Array.from({ length: 620 }, () => 'whale').join(' ')
+    const chapter = indexChapter({ index: 0, text })
+    const query = parseQuery('wh\\w+', { regex: true })
+    if (!query || query === 'invalid-pattern') throw new Error('expected valid regex')
+    const res = searchChapter(chapter, query)
+    expect(res.matches).toHaveLength(MAX_CHAPTER_MATCHES)
+    expect(res.truncated).toBe(true)
+  })
+
+  it('does not mark truncated when a chapter has at most MAX_CHAPTER_MATCHES hits', () => {
+    const text = Array.from({ length: MAX_CHAPTER_MATCHES }, () => 'whale').join(' ')
+    const chapter = indexChapter({ index: 0, text })
+    const res = searchChapter(chapter, parseQuery('whale')!)
+    expect(res.matches).toHaveLength(MAX_CHAPTER_MATCHES)
+    expect(res.truncated).toBeFalsy()
   })
 })

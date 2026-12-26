@@ -33,7 +33,14 @@ import { transformContent } from './content'
 import type { PublisherStyles } from './typography'
 import { isNoteRef, noteContainer, referencedFootnoteAsides } from './notes'
 import { runScrollSlide } from './lifecycle'
-import { extractText, offsetAt, rangeFor, type ExtractedText } from '../lib/search/extract'
+import {
+  extractText,
+  offsetAt,
+  rangeFor,
+  rubyCopyPayload,
+  textFromRange,
+  type ExtractedText,
+} from '../lib/search/extract'
 import { MIN_SIDE_MARGIN, type Layout } from './layout'
 import type { EntryLoader } from './loader'
 import { PARAGRAPH_SPACING_CSS } from './styles'
@@ -98,18 +105,21 @@ export interface SearchMarks {
   colors: { tint: string; outline: string; activeTint: string; activeOutline: string }
 }
 
+/** Cap rendered search SVG rects per chapter so dense queries cannot stall WebKit layout (item 39). */
+export const MAX_SEARCH_MARK_RECTS = 200
+
 interface MarkLayer {
   add(
     key: string,
     range: Range,
-    draw: (rects: DOMRectList, o: MarkStyle) => SVGElement,
-    o: MarkStyle,
+    draw: (rects: DOMRectList, o: DrawMarkOptions) => SVGElement,
+    o: DrawMarkOptions,
   ): void
   remove(key: string): void
 }
 
 /** What one overlay's search marks are (F5), for the end-to-end tests. */
-interface LayerMarkStats {
+export interface LayerMarkStats {
   drawn: number
   active: MarkStyle | null
   soft: MarkStyle | null
@@ -121,11 +131,17 @@ interface MarkStyle {
   width: number
 }
 
+interface DrawMarkOptions extends MarkStyle {
+  maxRects?: number
+}
+
 /** F5: a soft tint with a 1 px outline; the active match a stronger tint and a 2 px accent outline. */
-function drawMark(rects: DOMRectList, o: MarkStyle): SVGElement {
+function drawMark(rects: DOMRectList, o: DrawMarkOptions): SVGElement {
   const ns = 'http://www.w3.org/2000/svg'
   const g = document.createElementNS(ns, 'g')
-  for (const r of Array.from(rects)) {
+  const items = Array.from(rects)
+  const limited = o.maxRects === undefined ? items : items.slice(0, o.maxRects)
+  for (const r of limited) {
     const el = document.createElementNS(ns, 'rect')
     const inset = o.width / 2
     el.setAttribute('x', String(r.left - inset))
@@ -139,6 +155,70 @@ function drawMark(rects: DOMRectList, o: MarkStyle): SVGElement {
     g.append(el)
   }
   return g
+}
+
+/**
+ * Draw search marks for a single chapter overlay, strictly capping total SVG `<rect>`
+ * elements at `maxRects` (default MAX_SEARCH_MARK_RECTS = 200) while keeping the active
+ * match drawn last on top.
+ */
+export function drawSearchMarks(params: {
+  layer: MarkLayer
+  previousKeys: readonly string[]
+  marks: readonly { start: number; end: number }[]
+  active: { start: number; end: number } | null
+  colors: SearchMarks['colors']
+  rangeForMark: (start: number, end: number) => Range | null
+  maxRects?: number
+}): { keys: string[]; stats: LayerMarkStats } {
+  const { layer, previousKeys, marks, active, colors, rangeForMark } = params
+  const budget = Math.max(0, params.maxRects ?? MAX_SEARCH_MARK_RECTS)
+  for (const key of previousKeys) layer.remove(key)
+  const keys: string[] = []
+  const stats: LayerMarkStats = { drawn: 0, active: null, soft: null }
+  if (!marks.length || budget === 0) return { keys, stats }
+
+  const activeIndex = active
+    ? marks.findIndex((mark) => mark.start === active.start && mark.end === active.end)
+    : -1
+  const activeRange =
+    activeIndex >= 0 ? rangeForMark(marks[activeIndex].start, marks[activeIndex].end) : null
+  const activeRawRects = activeRange ? activeRange.getClientRects().length : 0
+  const activeRectBudget = activeRange && activeRawRects > 0 ? Math.min(budget, activeRawRects) : 0
+  let softBudget = Math.max(0, budget - activeRectBudget)
+
+  const softStyle: MarkStyle = { fill: colors.tint, stroke: colors.outline, width: 1 }
+  for (let i = 0; i < marks.length && softBudget > 0; i++) {
+    if (i === activeIndex) continue
+    const range = rangeForMark(marks[i].start, marks[i].end)
+    if (!range) continue
+    const rawRects = range.getClientRects().length
+    if (rawRects === 0) continue
+    const take = Math.min(softBudget, rawRects)
+    const key = `linen-search:${i}`
+    layer.add(key, range, drawMark, { ...softStyle, maxRects: take })
+    keys.push(key)
+    stats.drawn++
+    stats.soft = softStyle
+    softBudget -= take
+  }
+
+  // The active match last, so it sits on top.
+  if (activeRange && activeRectBudget > 0) {
+    const activeStyle: MarkStyle = {
+      fill: colors.activeTint,
+      stroke: colors.activeOutline,
+      width: 2,
+    }
+    layer.add('linen-search:active', activeRange, drawMark, {
+      ...activeStyle,
+      maxRects: activeRectBudget,
+    })
+    keys.push('linen-search:active')
+    stats.drawn++
+    stats.active = activeStyle
+  }
+  return { keys, stats }
 }
 
 /** A1: text selected in the book (one chapter; B4). Offsets are in the chapter's extracted text. */
@@ -393,7 +473,7 @@ export class ReaderEngine {
   /** What each overlay last drew, so an unchanged page is not redrawn. */
   #markDrawn = new WeakMap<
     object,
-    { list: unknown; active: string; set: SearchMarks | null; stats: LayerMarkStats }
+    { list: unknown; active: string; chunk: number; set: SearchMarks | null; stats: LayerMarkStats }
   >()
   /** What the last mark drawing did, for the end-to-end tests (F5). */
   #markStats = {
@@ -818,26 +898,30 @@ export class ReaderEngine {
     if (view !== this.#current) return
     const sel = doc.getSelection()
     const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null
-    const text = range?.toString() ?? ''
-    if (!range || !text.trim()) {
+    const raw = range?.toString() ?? ''
+    if (!range || !raw.trim()) {
       if (this.#hadSelection) this.#selection.forEach((l) => l(null))
       this.#hadSelection = false
       return
     }
-    const rects = this.#screenRects(range)
-    let x = this.#texts.get(doc)
-    if (!x) {
-      x = extractText(doc.body ?? doc.documentElement)
-      this.#texts.set(doc, x)
+    const x = this.#extracted(doc)
+    const start = offsetAt(x, range.startContainer, range.startOffset, 'start')
+    const end = offsetAt(x, range.endContainer, range.endOffset, 'end')
+    if (start === null || end === null || end <= start) return
+    const text = x.text.slice(start, end)
+    if (!text.trim()) {
+      if (this.#hadSelection) this.#selection.forEach((l) => l(null))
+      this.#hadSelection = false
+      return
     }
-    const start = offsetAt(x, range.startContainer, range.startOffset)
-    const end = offsetAt(x, range.endContainer, range.endOffset)
-    if (!rects || start === null || end === null || end <= start) return
+    const anchorRange = rangeFor(x, start, end) ?? range
+    const rects = this.#screenRects(anchorRange) ?? this.#screenRects(range)
+    if (!rects) return
     this.#hadSelection = true
     const event = {
       index,
-      range,
-      cfi: view.getCFI(index, range),
+      range: anchorRange,
+      cfi: view.getCFI(index, anchorRange),
       start,
       end,
       text,
@@ -933,7 +1017,9 @@ export class ReaderEngine {
       if (oldCfi)
         try {
           const r = this.#cfiRange(view, oldCfi, c.doc, index)
-          hint = r ? (offsetAt(c.x, r.startContainer, r.startOffset) ?? undefined) : undefined
+          hint = r
+            ? (offsetAt(c.x, r.startContainer, r.startOffset, 'start') ?? undefined)
+            : undefined
         } catch {
           hint = undefined
         }
@@ -1001,19 +1087,27 @@ export class ReaderEngine {
     return null
   }
 
-  /** F5: a Range for extracted-text offsets in a live document (same extractor as the index). */
-  textRange(doc: Document, start: number, end: number): Range | null {
+  #extracted(doc: Document): ExtractedText {
     let text = this.#texts.get(doc)
     if (!text) {
       text = extractText(doc.body ?? doc.documentElement)
       this.#texts.set(doc, text)
     }
-    return rangeFor(text, start, end)
+    return text
   }
 
-  /** The selected text in the book, to pre-fill search (F1). */
+  /** F5: a Range for extracted-text offsets in a live document (same extractor as the index). */
+  textRange(doc: Document, start: number, end: number): Range | null {
+    return rangeFor(this.#extracted(doc), start, end)
+  }
+
+  /** The selected text in the book, excluding ruby `<rt>`/`<rp>`, to pre-fill search (F1). */
   get selectionText(): string {
-    return this.#docOf(this.#current)?.getSelection()?.toString().replace(/\s+/g, ' ').trim() ?? ''
+    const doc = this.#docOf(this.#current)
+    const sel = doc?.getSelection()
+    const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null
+    if (!doc || !range) return ''
+    return textFromRange(this.#extracted(doc), range).replace(/\s+/g, ' ').trim()
   }
 
   /**
@@ -1069,49 +1163,61 @@ export class ReaderEngine {
     for (const view of this.#views()) this.#drawMarks(view)
   }
 
+  #isVisibleView(view: View): boolean {
+    if (this.#mode === 'scroll') {
+      return view === this.#current || this.#slots.some((s) => s.view === view)
+    }
+    return view === this.#current
+  }
+
   #drawMarks(view: View) {
     const t0 = performance.now()
+    const visible = this.#isVisibleView(view)
     if (view === this.#current) this.#markStats = { drawn: 0, ms: 0, active: null, soft: null }
     for (const c of view.renderer?.getContents() ?? []) {
       const layer = c.overlayer as MarkLayer | undefined
       if (!layer || !c.doc) continue
+      if (!visible) {
+        const stale = this.#markKeys.get(layer)
+        if (stale?.length) {
+          for (const key of stale) layer.remove(key)
+          this.#markKeys.set(layer, [])
+        }
+        this.#markDrawn.delete(layer)
+        continue
+      }
       const m = this.#marks
       const list = m?.bySection.get(c.index) ?? []
+      const chunk = this.#chunksOf(view)?.current ?? -1
       // Results stream in chapter by chapter: most updates change nothing on this page.
       const activeKey = m?.active?.index === c.index ? `${m.active.start}:${m.active.end}` : ''
       const last = this.#markDrawn.get(layer)
-      if (last && last.list === list && last.active === activeKey && !!last.set === !!m) {
+      if (
+        last &&
+        last.list === list &&
+        last.active === activeKey &&
+        last.chunk === chunk &&
+        !!last.set === !!m
+      ) {
         // Still drawn: count what is there (the overlay of a newly loaded chapter is
         // drawn as it arrives, before the navigation that loaded it asks again).
         if (view === this.#current) this.#countMarks(last.stats)
         continue
       }
-      const stats: LayerMarkStats = { drawn: 0, active: null, soft: null }
-      this.#markDrawn.set(layer, { list, active: activeKey, set: m, stats })
-      for (const key of this.#markKeys.get(layer) ?? []) layer.remove(key)
-      const keys: string[] = []
-      let activeRange: Range | null = null
-      list.forEach((mark, i) => {
-        const range = this.textRange(c.doc, mark.start, mark.end)
-        if (!range || !m) return
-        const active =
-          m.active?.index === c.index && m.active.start === mark.start && m.active.end === mark.end
-        if (active) return void (activeRange = range)
-        const key = `linen-search:${i}`
-        const style = { fill: m.colors.tint, stroke: m.colors.outline, width: 1 }
-        layer.add(key, range, drawMark, style)
-        keys.push(key)
-        stats.drawn++
-        stats.soft = style
-      })
-      // The active match last, so it sits on top.
-      if (activeRange && m) {
-        const style = { fill: m.colors.activeTint, stroke: m.colors.activeOutline, width: 2 }
-        layer.add('linen-search:active', activeRange, drawMark, style)
-        keys.push('linen-search:active')
-        stats.drawn++
-        stats.active = style
-      }
+      const { keys, stats } = m
+        ? drawSearchMarks({
+            layer,
+            previousKeys: this.#markKeys.get(layer) ?? [],
+            marks: list,
+            active: m.active?.index === c.index ? m.active : null,
+            colors: m.colors,
+            rangeForMark: (start, end) => this.textRange(c.doc, start, end),
+          })
+        : (() => {
+            for (const key of this.#markKeys.get(layer) ?? []) layer.remove(key)
+            return { keys: [], stats: { drawn: 0, active: null, soft: null } }
+          })()
+      this.#markDrawn.set(layer, { list, active: activeKey, chunk, set: m, stats })
       this.#markKeys.set(layer, keys)
       if (view === this.#current) this.#countMarks(stats)
     }
@@ -1947,7 +2053,10 @@ export class ReaderEngine {
         const before = c.current
         this.#applyRequest(doc, c, this.#requests.get(view))
         this.#requests.delete(view)
-        if (c.current !== before) view.renderer.render()
+        if (c.current !== before) {
+          view.renderer.render()
+          if (this.#marks) this.#drawMarks(view)
+        }
       }
     } else {
       this.#request(view, target)
@@ -1988,6 +2097,7 @@ export class ReaderEngine {
           showChunk(this.#docOf(view)!, c, k)
           view.renderer.render()
           await nextFrame()
+          if (this.#marks) this.#drawMarks(view)
         }
       }
     } else {
@@ -2059,6 +2169,10 @@ export class ReaderEngine {
       const old = this.#current
       this.#current = neighbour.view
       this.#show(this.#current)
+      if (this.#marks) {
+        this.#drawMarks(old)
+        this.#drawMarks(this.#current)
+      }
       // The old view becomes the neighbour on the other side, already at the right page.
       const other = dir === 'next' ? this.#prev : this.#next
       const recycled = other.view
@@ -2129,6 +2243,7 @@ export class ReaderEngine {
     this.#next.unit = null
     this.#prev.unit = null
     this.#show(this.#current)
+    if (this.#marks) for (const v of this.#views()) this.#drawMarks(v)
   }
 
   /** Lay a unit out in `view` at full height and measure it. */
@@ -2177,6 +2292,7 @@ export class ReaderEngine {
     this.#next.unit = null
     this.#prev.unit = null
     this.#current = view
+    if (this.#marks) this.#drawMarks(view)
   }
 
   /**
@@ -2210,12 +2326,14 @@ export class ReaderEngine {
         // Heights change with a relayout: place the stack again around the target first.
         for (const x of this.#slots) x.height = x.view.renderer?.viewSize ?? x.height
         this.#placeSlots(k)
+        if (this.#marks) for (const v of this.#views()) this.#drawMarks(v)
         this.#alignTo(placed, target)
         return
       }
       const centre: Slot = { view, unit, top: 0, height: view.renderer.viewSize }
       this.#slots = [centre]
       this.#placeSlots(0)
+      if (this.#marks) for (const v of this.#views()) this.#drawMarks(v)
       this.#alignTo(centre, target)
       this.#emitScrollLocation()
       const others = this.#views().filter((v) => v !== view && v !== this.#counter)
@@ -2235,6 +2353,7 @@ export class ReaderEngine {
       this.#slots = slots
       // The target keeps its place on screen; the stack grows around it.
       this.#placeSlots(slots.indexOf(centre))
+      if (this.#marks) for (const v of this.#views()) this.#drawMarks(v)
       // Until the reader moves, the target stays at the top (B8), e.g. if its height changed.
       if (this.#pinned()) this.#alignTo(centre, target)
     } finally {
@@ -2408,7 +2527,10 @@ export class ReaderEngine {
           : { view: forward ? slots[0].view : slots[slots.length - 1].view, recycled: true }
       },
       loadUnit: (view, unit) => this.#loadUnit(view, unit),
-      placeSlots: (anchor) => this.#placeSlots(anchor),
+      placeSlots: (anchor) => {
+        this.#placeSlots(anchor)
+        if (this.#marks) for (const v of this.#views()) this.#drawMarks(v)
+      },
       setBusy: (busy) => {
         this.#stackBusy = busy
       },
@@ -2477,6 +2599,16 @@ export class ReaderEngine {
     doc.addEventListener('selectionchange', () => {
       if (this.#caret) this.#drawCaret()
       if (doc.getSelection()?.isCollapsed && this.#hadSelection) report()
+    })
+    doc.addEventListener('copy', (e) => {
+      const sel = doc.getSelection()
+      const range = sel && sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null
+      if (!range || !e.clipboardData) return
+      const payload = rubyCopyPayload(this.#extracted(doc), range)
+      if (!payload) return
+      e.clipboardData.setData('text/plain', payload.text)
+      if (payload.html) e.clipboardData.setData('text/html', payload.html)
+      e.preventDefault()
     })
     // N9: footnote asides that the text refers to are read in the peek, not in the flow.
     const asides = referencedFootnoteAsides(doc)

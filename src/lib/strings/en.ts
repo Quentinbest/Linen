@@ -358,6 +358,9 @@ export const en = {
     count: (n: number, chapters: number) =>
       `${plural(n, { one: `${n} result`, other: `${n} results` })} in ${plural(chapters, { one: `${chapters} chapter`, other: `${chapters} chapters` })}`,
     soFar: 'so far',
+    limited: 'showing first results',
+    timedOut: 'stopped early',
+    timedOutEmpty: 'Search took too long. Try a simpler pattern.',
     searching: (n: number, of: number) => `Searching ${n} of ${of} chapters`,
     showAll: (n: number) => `Show all ${n}`,
     none: (q: string) => `No results for “${q}”`,
