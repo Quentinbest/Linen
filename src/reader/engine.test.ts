@@ -243,4 +243,20 @@ describe('F5 search mark SVG rect cap (MAX_SEARCH_MARK_RECTS)', () => {
     })
     expect(svg.querySelectorAll('rect').length).toBe(10)
   })
+
+  it('does not spend the rect budget on zero-rect hidden ranges (e.g. hidden chunks)', () => {
+    const { svg, layer } = makeFakeLayer()
+    const marks = Array.from({ length: 203 }, (_, i) => ({ start: i * 2, end: i * 2 + 1 }))
+    const { keys, stats } = drawSearchMarks({
+      layer,
+      previousKeys: [],
+      marks,
+      active: null,
+      colors,
+      rangeForMark: (start) => fakeRange(start < 400 ? 0 : 1),
+    })
+    expect(stats.drawn).toBe(3)
+    expect(keys).toEqual(['linen-search:200', 'linen-search:201', 'linen-search:202'])
+    expect(svg.querySelectorAll('rect').length).toBe(3)
+  })
 })

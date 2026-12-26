@@ -184,7 +184,8 @@ export function drawSearchMarks(params: {
   const activeRange =
     activeIndex >= 0 ? rangeForMark(marks[activeIndex].start, marks[activeIndex].end) : null
   const activeRawRects = activeRange ? activeRange.getClientRects().length : 0
-  const activeRectBudget = activeRange ? Math.min(budget, Math.max(1, activeRawRects)) : 0
+  const activeRectBudget =
+    activeRange && activeRawRects > 0 ? Math.min(budget, activeRawRects) : 0
   let softBudget = Math.max(0, budget - activeRectBudget)
 
   const softStyle: MarkStyle = { fill: colors.tint, stroke: colors.outline, width: 1 }
@@ -193,7 +194,8 @@ export function drawSearchMarks(params: {
     const range = rangeForMark(marks[i].start, marks[i].end)
     if (!range) continue
     const rawRects = range.getClientRects().length
-    const take = Math.min(softBudget, Math.max(1, rawRects))
+    if (rawRects === 0) continue
+    const take = Math.min(softBudget, rawRects)
     const key = `linen-search:${i}`
     layer.add(key, range, drawMark, { ...softStyle, maxRects: take })
     keys.push(key)
@@ -2043,7 +2045,10 @@ export class ReaderEngine {
         const before = c.current
         this.#applyRequest(doc, c, this.#requests.get(view))
         this.#requests.delete(view)
-        if (c.current !== before) view.renderer.render()
+        if (c.current !== before) {
+          view.renderer.render()
+          if (this.#marks) this.#drawMarks(view)
+        }
       }
     } else {
       this.#request(view, target)
@@ -2084,6 +2089,7 @@ export class ReaderEngine {
           showChunk(this.#docOf(view)!, c, k)
           view.renderer.render()
           await nextFrame()
+          if (this.#marks) this.#drawMarks(view)
         }
       }
     } else {
