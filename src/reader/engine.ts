@@ -473,7 +473,7 @@ export class ReaderEngine {
   /** What each overlay last drew, so an unchanged page is not redrawn. */
   #markDrawn = new WeakMap<
     object,
-    { list: unknown; active: string; set: SearchMarks | null; stats: LayerMarkStats }
+    { list: unknown; active: string; chunk: number; set: SearchMarks | null; stats: LayerMarkStats }
   >()
   /** What the last mark drawing did, for the end-to-end tests (F5). */
   #markStats = {
@@ -1188,10 +1188,17 @@ export class ReaderEngine {
       }
       const m = this.#marks
       const list = m?.bySection.get(c.index) ?? []
+      const chunk = this.#chunksOf(view)?.current ?? -1
       // Results stream in chapter by chapter: most updates change nothing on this page.
       const activeKey = m?.active?.index === c.index ? `${m.active.start}:${m.active.end}` : ''
       const last = this.#markDrawn.get(layer)
-      if (last && last.list === list && last.active === activeKey && !!last.set === !!m) {
+      if (
+        last &&
+        last.list === list &&
+        last.active === activeKey &&
+        last.chunk === chunk &&
+        !!last.set === !!m
+      ) {
         // Still drawn: count what is there (the overlay of a newly loaded chapter is
         // drawn as it arrives, before the navigation that loaded it asks again).
         if (view === this.#current) this.#countMarks(last.stats)
@@ -1210,7 +1217,7 @@ export class ReaderEngine {
             for (const key of this.#markKeys.get(layer) ?? []) layer.remove(key)
             return { keys: [], stats: { drawn: 0, active: null, soft: null } }
           })()
-      this.#markDrawn.set(layer, { list, active: activeKey, set: m, stats })
+      this.#markDrawn.set(layer, { list, active: activeKey, chunk, set: m, stats })
       this.#markKeys.set(layer, keys)
       if (view === this.#current) this.#countMarks(stats)
     }
