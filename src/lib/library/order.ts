@@ -1,6 +1,7 @@
 // Library search and sort (E6): search by title and author; sort by Recent,
 // Title or Author. Pure, so the order is tested on a 500-book fixture.
 
+import { hasCJK } from '../search/normalize'
 import { compareText } from '../strings/format'
 
 export type SortKey = 'recent' | 'title' | 'author'
@@ -28,10 +29,16 @@ export function titleKey(title: string): string {
   return fold(title).replace(/^(the|a|an) /, '')
 }
 
-/** Authors sort by the first author's surname, then given names (“Melville, Herman”). */
+/**
+ * Authors sort by the first author's surname, then given names (“Melville, Herman”).
+ * Names already in “Last, First” order and CJK names (naturally family-name-first)
+ * keep their given order instead of inverting on whitespace.
+ */
 export function authorKey(authors: string[]): string {
-  const first = fold(authors[0] ?? '')
+  const raw = authors[0] ?? ''
+  const first = fold(raw)
   if (!first) return '￿' // books with no author go last
+  if (raw.includes(',') || hasCJK(raw)) return first
   const parts = first.split(' ')
   return [parts.at(-1), ...parts.slice(0, -1)].join(' ')
 }

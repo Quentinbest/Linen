@@ -207,8 +207,8 @@ export function selectionContext(
   const doc = range.startContainer.ownerDocument
   if (!doc) return null
   const x = extraction(doc)
-  const start = offsetAt(x, range.startContainer, range.startOffset)
-  const end = offsetAt(x, range.endContainer, range.endOffset)
+  const start = offsetAt(x, range.startContainer, range.startOffset, 'start')
+  const end = offsetAt(x, range.endContainer, range.endOffset, 'end')
   if (start === null || end === null || end <= start) return null
   return contextOf(x.text, start, end, options)
 }
