@@ -1277,11 +1277,12 @@ export class ReaderEngine {
       const { EPUB } = await import('foliate-js/epub.js')
       book = await new EPUB(source).init()
     }
+    const fixedLayout = book.rendition?.layout === 'pre-paginated'
     book.transformTarget?.addEventListener('data', (e) => {
       const detail = (e as CustomEvent<{ data: unknown; type: string }>).detail
       const type = detail.type
       detail.data = Promise.resolve(detail.data)
-        .then((data) => transformContent(data, type))
+        .then((data) => transformContent(data, type, { fixedLayout }))
         .catch(() => '') // a damaged resource must not break the section (E3)
     })
     this.#book = book
@@ -2449,31 +2450,31 @@ export class ReaderEngine {
       doc.addEventListener('mouseout', (e) => {
         if (external(e.target)) this.#hover.forEach((l) => l(null))
       })
-    }
-    // L12: wide tables and code scroll inside their own box.
-    for (const el of doc.querySelectorAll('table, pre')) {
-      if (el.parentElement?.classList.contains('linen-scroll')) continue
-      const wrap = doc.createElement('div')
-      wrap.className = 'linen-scroll'
-      el.replaceWith(wrap)
-      wrap.append(el)
-    }
-    // L6: keep the book's paragraph convention; add spacing when it has neither indent nor spacing.
-    const ps = Array.from(doc.querySelectorAll('p')).slice(1, 6)
-    const win = doc.defaultView
-    if (win && ps.length >= 2) {
-      const flat = ps.every((p) => {
-        const cs = win.getComputedStyle(p)
-        return (
-          parseFloat(cs.textIndent) === 0 &&
-          parseFloat(cs.marginTop) === 0 &&
-          parseFloat(cs.marginBottom) === 0
-        )
-      })
-      if (flat) {
-        const style = doc.createElement('style')
-        style.textContent = PARAGRAPH_SPACING_CSS
-        doc.head?.append(style)
+      // L12: wide tables and code scroll inside their own box.
+      for (const el of doc.querySelectorAll('table, pre')) {
+        if (el.parentElement?.classList.contains('linen-scroll')) continue
+        const wrap = doc.createElement('div')
+        wrap.className = 'linen-scroll'
+        el.replaceWith(wrap)
+        wrap.append(el)
+      }
+      // L6: keep the book's paragraph convention; add spacing when it has neither indent nor spacing.
+      const ps = Array.from(doc.querySelectorAll('p')).slice(1, 6)
+      const win = doc.defaultView
+      if (win && ps.length >= 2) {
+        const flat = ps.every((p) => {
+          const cs = win.getComputedStyle(p)
+          return (
+            parseFloat(cs.textIndent) === 0 &&
+            parseFloat(cs.marginTop) === 0 &&
+            parseFloat(cs.marginBottom) === 0
+          )
+        })
+        if (flat) {
+          const style = doc.createElement('style')
+          style.textContent = PARAGRAPH_SPACING_CSS
+          doc.head?.append(style)
+        }
       }
     }
     if (this.#styles && !view.isFixedLayout)

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { THEMES } from '../lib/theme/tokens'
 import { markBookStyles, transformContent } from './content'
@@ -85,16 +86,28 @@ describe('C5 publisher styles', () => {
   })
 
   it('marks the book’s own stylesheets so Off can turn them off', () => {
-    expect(
-      markBookStyles('<head><link rel="stylesheet" href="a.css"/><style>p{}</style></head>'),
-    ).toBe(
-      '<head><link data-linen-book="" rel="stylesheet" href="a.css"/><style data-linen-book="">p{}</style></head>',
+    const marked = markBookStyles(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="a.css"/><style>p{}</style></head><body><styles/><linked/></body></html>',
     )
-    expect(markBookStyles('<styles/><linked/>')).toBe('<styles/><linked/>')
+    const parsed = new DOMParser().parseFromString(marked, 'application/xhtml+xml')
+    expect(parsed.querySelector('link[rel="stylesheet"]')?.hasAttribute('data-linen-book')).toBe(
+      true,
+    )
+    expect(parsed.querySelector('style')?.hasAttribute('data-linen-book')).toBe(true)
+    expect(parsed.querySelector('styles')?.hasAttribute('data-linen-book')).toBe(false)
+    expect(parsed.querySelector('linked')?.hasAttribute('data-linen-book')).toBe(false)
     const doc = transformContent(
       '<html><head><style>p{}</style></head></html>',
       'application/xhtml+xml',
     )
     expect(doc).toMatch(/<style data-linen-book="">/)
+  })
+
+  it('keeps fixed-layout book pixel sizes intact while scaling reflowable books (L13)', () => {
+    const sheet = 'p { font-size: 24px; } h1 { font-size: 18pt; }'
+    expect(transformContent(sheet, 'text/css')).toBe(
+      'p { font-size: 1.5rem; } h1 { font-size: 1.5rem; }',
+    )
+    expect(transformContent(sheet, 'text/css', { fixedLayout: true })).toBe(sheet)
   })
 })
