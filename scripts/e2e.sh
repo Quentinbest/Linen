@@ -24,6 +24,12 @@ DATA=$(mktemp -d)
 SPIKE="${1:-r}"
 ONLY="${2:-}"
 if [ $# -gt 2 ]; then shift 2; else set --; fi
+# Capture cleanliness BEFORE launching linen, because the suite itself writes
+# docs/spikes/raw/e2e-reader.json and docs/visual/app/dx*.png during the run.
+TREE_CLEAN=1
+if [ -n "$(git status --porcelain)" ]; then
+  TREE_CLEAN=0
+fi
 START_EPOCH=$(date +%s)
 LINEN_SPACE="${LINEN_SPACE:-}" LINEN_DATA_DIR="$DATA" LINEN_SPIKE="$SPIKE" \
   LINEN_E2E_ONLY="$ONLY" LINEN_SPIKE_TIMEOUT="${LINEN_SPIKE_TIMEOUT:-3000}" \
@@ -36,9 +42,9 @@ if [ "$SPIKE" = "r" ] && [ -z "$ONLY" ] && [ "${LINEN_LOCALE:-en}" = "en" ] &&
   [ -z "${LINEN_SAFE_MODE:-}" ] && [ -z "${LINEN_REPO:-}" ]; then
   COMMIT=$(git rev-parse HEAD)
   RECEIPT_PATH=".local/e2e-receipt-${COMMIT}.json"
-  if [ -n "$(git status --porcelain)" ]; then
+  if [ "$TREE_CLEAN" -ne 1 ]; then
     rm -f "$RECEIPT_PATH"
-    echo "e2e.sh: working tree is dirty; no receipt written" >&2
+    echo "e2e.sh: working tree was dirty before run; no receipt written" >&2
     exit 0
   fi
   mkdir -p .local
