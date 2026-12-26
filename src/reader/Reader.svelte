@@ -104,6 +104,7 @@
   import { libraryLoader } from './loader'
   import { computeLayout, showLocationLine, type Layout, type Spacing } from './layout'
   import { ReadingPace } from './pace'
+  import { createMountScope, parseReadingPace } from './lifecycle'
   import { PageCounter } from './pages'
   import { readerStyles } from './styles'
 
@@ -176,6 +177,7 @@
   /** The book as the tests see it (`testHooks.reader`), while active. */
   let hookReader: NonNullable<typeof testHooks>['reader']
   let bridgeReady = $state(false)
+  let engineReady = $state(false)
   // Extensions see the book only while it is open and the one being read.
   $effect(() => {
     const see = active && bridgeReady
@@ -183,6 +185,15 @@
       if (see) extensions.bridge = bridge
       else if (extensions.bridge === bridge) extensions.bridge = null
     })
+  })
+  // S14, X3: pause engine timers and VoiceOver polling while a warm book sits behind the library.
+  $effect(() => {
+    if (!engineReady || !engine) return
+    engine.setActive(active)
+    if (!active) return
+    engine.watchExternalScroll(screenReader())
+    const srTimer = window.setInterval(() => engine?.watchExternalScroll(screenReader()), 2000)
+    return () => clearInterval(srTimer)
   })
   $effect(() => {
     const on = active
@@ -195,6 +206,10 @@
         requestAnimationFrame(() => engine?.focusPage())
         return
       }
+      clearTimeout(dwellTimer)
+      dwellTimer = 0
+      clearTimeout(hideTimer)
+      hideTimer = 0
       // Its lines (Back to p. 12, highlights that couldn't be placed) leave with it.
       for (const id of jumpMessages) messages.withdraw(id)
       for (const id of annotationMessages) messages.withdraw(id)
@@ -610,7 +625,10 @@
     }
     // Spike H: the chapter's context is ready before a lookup is chosen.
     const doc = e.range.startContainer.ownerDocument
-    if (doc) setTimeout(() => warmContext(doc, book.language ?? ''), 0)
+    if (doc) {
+      clearTimeout(warmContextTimer)
+      warmContextTimer = window.setTimeout(() => warmContext(doc, book.language ?? ''), 0)
+    }
     // S7: a new selection dismisses popovers and peeks; the bar takes the floating lane.
     dispatch({ type: 'selectionStart' })
     bar = { mode: reattaching ? 'attach' : 'new', first: e.first, last: e.last }
@@ -753,7 +771,8 @@
     if (!lanes.docked) closeNavigator()
     await engine?.goTo(a.cfi)
     // After the jump has laid out (not rAF: WebKit defers frames for a window no one sees).
-    setTimeout(() => engine?.pulse(a.cfi, accentAt(0.4)), 16)
+    clearTimeout(pulseTimer)
+    pulseTimer = window.setTimeout(() => engine?.pulse(a.cfi, accentAt(0.4)), 16)
   }
   function chapterOf(a: Annotation): number {
     return engine?.cfiIndex(a.cfi) ?? -1
@@ -1372,15 +1391,18 @@
   })
   /** DX14: how many dictionaries the reader added (for the no-entry wording). */
   let dictionaryCount = $state(0)
-  const countDictionaries = () =>
-    void ipc
-      .dictList()
-      .then((d) => (dictionaryCount = d.length))
-      .catch(() => {})
-  countDictionaries()
   onMount(() => {
-    const off = listen('dictionaries-changed', countDictionaries)
-    return () => void off.then((f) => f())
+    const dictScope = createMountScope()
+    const countDictionaries = () =>
+      void ipc
+        .dictList()
+        .then((d) => {
+          if (!dictScope.isDisposed()) dictionaryCount = d.length
+        })
+        .catch(() => {})
+    countDictionaries()
+    void listen('dictionaries-changed', countDictionaries).then((off) => dictScope.addCleanup(off))
+    return () => dictScope.dispose()
   })
   /**
    * Canvas 11: “Explain in context” switches to an extension lookup. SB5: the one with the
@@ -1441,7 +1463,9 @@
   let codeHeavy = $state(false)
   const CODE_HEAVY_SHARE = 0.3
   const CODE_SHARE_DELAY_MS = 5000
-  let unmounted = false
+  let warmContextTimer = 0
+  let pulseTimer = 0
+  let windowActivatedTimer = 0
   function openAa() {
     if (aaOpen) return dispatch({ type: 'closeFloating' })
     if (!chromeVisible) dispatch({ type: 'showChrome' })
@@ -1988,25 +2012,72 @@
   let progressText = $derived(location ? `${Math.round(location.fraction * 100)}%` : '')
 
   onMount(() => {
-    const cleanups: (() => void)[] = []
+    // D1: guard async mount and register every listener/timer so early unmount never leaks.
+    const scope = createMountScope()
+    scope.addCleanup(() => {
+      cancelAnimationFrame(marksFrame)
+      marksFrame = 0
+      clearTimeout(zoomChipTimer)
+      clearTimeout(dwellTimer)
+      dwellTimer = 0
+      clearTimeout(hideTimer)
+      hideTimer = 0
+      clearTimeout(saveTimer)
+      clearTimeout(windowActivatedTimer)
+      clearTimeout(warmContextTimer)
+      clearTimeout(pulseTimer)
+    })
+
     void (async () => {
-      theme = await resolveTheme()
-      fontPx = clampTextSize(Number((await ipc.settingGet('fontPx')) ?? DEFAULT_TEXT_SIZE))
+      const nextTheme = await resolveTheme()
+      if (scope.isDisposed()) return
+      theme = nextTheme
+      const savedFontPx = await ipc.settingGet('fontPx')
+      if (scope.isDisposed()) return
+      fontPx = clampTextSize(Number(savedFontPx ?? DEFAULT_TEXT_SIZE))
       const savedSpacing = await ipc.settingGet('lineSpacing')
+      if (scope.isDisposed()) return
       if (savedSpacing === 'compact' || savedSpacing === 'loose') spacing = savedSpacing
-      themeChoice = ((await ipc.settingGet('theme')) as ThemeChoice | null) ?? 'auto'
-      fontChoice = parseFont(await ipc.settingGet(TYPE_SETTING.font))
-      pageWidth = parsePageWidth(await ipc.settingGet(TYPE_SETTING.width))
-      publisherStyles = parsePublisherStyles(await ipc.settingGet(TYPE_SETTING.publisher))
-      simplified = (await ipc.settingGet(simplifyKey(book.id))) === 'on'
-      if (fontChoice === 'dyslexic') extraFaces = await dyslexicFaces()
-      announceTurns = (await ipc.settingGet('pageTurnAnnouncements')) !== 'off'
-      crossfadeTurns = (await ipc.settingGet('pageTurnCrossfade')) === 'on'
+      const savedTheme = await ipc.settingGet('theme')
+      if (scope.isDisposed()) return
+      themeChoice = (savedTheme as ThemeChoice | null) ?? 'auto'
+      const savedFont = await ipc.settingGet(TYPE_SETTING.font)
+      if (scope.isDisposed()) return
+      fontChoice = parseFont(savedFont)
+      const savedWidth = await ipc.settingGet(TYPE_SETTING.width)
+      if (scope.isDisposed()) return
+      pageWidth = parsePageWidth(savedWidth)
+      const savedPublisher = await ipc.settingGet(TYPE_SETTING.publisher)
+      if (scope.isDisposed()) return
+      publisherStyles = parsePublisherStyles(savedPublisher)
+      const savedSimplified = await ipc.settingGet(simplifyKey(book.id))
+      if (scope.isDisposed()) return
+      simplified = savedSimplified === 'on'
+      if (fontChoice === 'dyslexic') {
+        const faces = await dyslexicFaces()
+        if (scope.isDisposed()) return
+        extraFaces = faces
+      }
+      const savedAnnounce = await ipc.settingGet('pageTurnAnnouncements')
+      if (scope.isDisposed()) return
+      announceTurns = savedAnnounce !== 'off'
+      const savedCrossfade = await ipc.settingGet('pageTurnCrossfade')
+      if (scope.isDisposed()) return
+      crossfadeTurns = savedCrossfade === 'on'
       await refreshEdges()
+      if (scope.isDisposed()) return
       const savedPace = await ipc.settingGet('readingPace')
-      if (savedPace) pace = new ReadingPace(JSON.parse(savedPace))
-      fontFaces = await literataFaces()
+      if (scope.isDisposed()) return
+      pace = new ReadingPace(parseReadingPace(savedPace))
+      const loadedFaces = await literataFaces()
+      if (scope.isDisposed()) return
+      fontFaces = loadedFaces
       engine = new ReaderEngine(host)
+      engine.setActive(active)
+      engineReady = true
+      scope.addCleanup(() => {
+        engineReady = false
+      })
       if (testHooks) {
         const e = engine
         testHooks.reader = hookReader = {
@@ -2022,20 +2093,20 @@
         }
       }
       relayout()
-      cleanups.push(engine.onRelocate(onRelocate))
-      cleanups.push(engine.onKey((e) => onPageKey(e, true)))
+      scope.addCleanup(engine.onRelocate(onRelocate))
+      scope.addCleanup(engine.onKey((e) => onPageKey(e, true)))
       // L15: a book font that fails or takes over 1.5 s falls back to Literata, without a prompt.
-      cleanups.push(engine.onDocument((doc) => void fallBackFailedFonts(doc)))
-      cleanups.push(engine.onDocument(panByDrag))
-      cleanups.push(engine.onDocument(onBookPointerMove))
-      cleanups.push(engine.onNote(onNote))
-      cleanups.push(engine.onImage(onImage))
-      cleanups.push(engine.onLinkHover((href) => (hoverUrl = href)))
-      cleanups.push(engine.onSelection(onSelection))
-      cleanups.push(engine.onHighlightClick(onHighlightClick))
+      scope.addCleanup(engine.onDocument((doc) => void fallBackFailedFonts(doc)))
+      scope.addCleanup(engine.onDocument(panByDrag))
+      scope.addCleanup(engine.onDocument(onBookPointerMove))
+      scope.addCleanup(engine.onNote(onNote))
+      scope.addCleanup(engine.onImage(onImage))
+      scope.addCleanup(engine.onLinkHover((href) => (hoverUrl = href)))
+      scope.addCleanup(engine.onSelection(onSelection))
+      scope.addCleanup(engine.onHighlightClick(onHighlightClick))
       // A press in the text closes the floating layer (Q4; the footnote marker of an open
       // peek excepted, N9) and its click does nothing else. The note card saves first (S6).
-      cleanups.push(
+      scope.addCleanup(
         engine.onDocument((doc) => {
           doc.addEventListener('pointerdown', (e) => {
             const target = e.target as Element | null
@@ -2045,7 +2116,7 @@
           doc.addEventListener('contextmenu', (e) => void contextMenu(e))
         }),
       )
-      cleanups.push(
+      scope.addCleanup(
         engine.onLink((link) => {
           if (link.external) {
             // N10: in the system browser; the core accepts only http(s) and mailto.
@@ -2062,15 +2133,27 @@
       )
       // N5: the last session's save (made as it closed) may still be in flight.
       await writes.idle()
+      if (scope.isDisposed()) return
       const saved = await ipc.positionGet(book.id)
+      if (scope.isDisposed()) return
       // L17: entries are read from the zip on demand; the book never crosses whole.
       const openingTimer = window.setTimeout(
         () => (openingShown = !location),
         OPENING_LINE_AFTER_MS,
       )
-      cleanups.push(() => clearTimeout(openingTimer))
-      if (testHooks?.openDelayMs) await new Promise((r) => setTimeout(r, testHooks!.openDelayMs))
+      scope.addCleanup(() => clearTimeout(openingTimer))
+      if (testHooks?.openDelayMs) {
+        await new Promise<void>((r) => {
+          const delayTimer = window.setTimeout(r, testHooks!.openDelayMs)
+          scope.addCleanup(() => {
+            clearTimeout(delayTimer)
+            r()
+          })
+        })
+        if (scope.isDisposed()) return
+      }
       const settings = await ipc.bookSettingsGet(book.id).catch(() => null)
+      if (scope.isDisposed()) return
       if (settings?.[0] === 'scroll') readingMode = 'scroll'
       navigatorDocked = settings?.[1] ?? null
       // S13: reopen the Navigator docked if it was, when the window is wide enough.
@@ -2078,30 +2161,39 @@
         dispatch({ type: 'openNavigator', tab: 'contents' })
       restoredDock = true
       relayout()
-      const opening = engine.open(await libraryLoader(book.id), {
+      const loader = await libraryLoader(book.id)
+      if (scope.isDisposed()) return
+      const opening = engine.open(loader, {
         cfi: saved?.[0],
         mode: readingMode,
       })
       // B8 tests: relayouts that land while the book is still opening.
-      for (const ms of testHooks?.relayoutDuringOpenMs ?? []) setTimeout(relayout, ms)
+      for (const ms of testHooks?.relayoutDuringOpenMs ?? []) {
+        const tId = window.setTimeout(relayout, ms)
+        scope.addCleanup(() => clearTimeout(tId))
+      }
       const opened = await opening
+      if (scope.isDisposed()) return
       readingMode = engine.mode
       pageList = engine.pageList
       // Phase 7: the book, for extensions that were allowed to see it.
       bridgeReady = true
-      cleanups.push(() => {
+      scope.addCleanup(() => {
         bridgeReady = false
         if (extensions.bridge === bridge) extensions.bridge = null
       })
       // Not awaited: nothing in the opening sequence may wait on it (B8's restore is timing-sensitive).
       void ipc
         .settingGet('pinnedExtensions')
-        .then((v) => (pinnedExtensions = JSON.parse(v ?? '[]')))
+        .then((v) => {
+          if (!scope.isDisposed()) pinnedExtensions = JSON.parse(v ?? '[]')
+        })
         .catch(() => {})
       // A4, A9: the book's highlights, placed again if the file changed (B3).
       void ipc
         .annotationsList(book.id)
         .then((rows) => {
+          if (scope.isDisposed()) return
           annotations.load(rows)
           annotationsReady = true
           return reanchorStale()
@@ -2113,8 +2205,10 @@
       void ipc
         .bookDamage(book.id)
         .catch(() => [] as string[])
-        .then((damaged) => buildContents(opened, damaged))
-        .then((c) => (contents = c))
+        .then((damaged) => (scope.isDisposed() ? null : buildContents(opened, damaged)))
+        .then((c) => {
+          if (c && !scope.isDisposed()) contents = c
+        })
       // ⌘K finds chapters too (Screen 16: “Type a command, chapter or setting”).
       setPaletteChapters(() =>
         (contents?.items ?? []).map((item) => ({
@@ -2122,7 +2216,7 @@
           run: () => onContentsSelect(item),
         })),
       )
-      cleanups.push(() => setPaletteChapters(null))
+      scope.addCleanup(() => setPaletteChapters(null))
       clearTimeout(openingTimer)
       openingShown = false
       rtlBook = engine.rtl
@@ -2151,7 +2245,7 @@
 
       // Wheel and trackpad come from AppKit (Spike B): one turn per roll or gesture.
       const turns = new NativeTurns()
-      cleanups.push(
+      scope.addCleanup(
         await listen<NativeScroll>('native-scroll', ({ payload }) => {
           if (!active) return // S14: the library is on top
           // Over a panel (the Navigator, docked or floating, included) the wheel scrolls
@@ -2173,13 +2267,16 @@
           if (dir) turn(dir)
         }),
       )
+      if (scope.isDisposed()) return
       // I11: AppKit tells whether a click is the one that activated the window.
-      cleanups.push(
+      scope.addCleanup(
         await listen<{ app_active: boolean; main_window: boolean; x: number; y: number }>(
           'native-mouse-down',
           ({ payload }) => {
             windowJustActivated = !payload.app_active
-            if (windowJustActivated) setTimeout(() => (windowJustActivated = false), 300)
+            clearTimeout(windowActivatedTimer)
+            if (windowJustActivated)
+              windowActivatedTimer = window.setTimeout(() => (windowJustActivated = false), 300)
             // Q4: WebKit can drop the first press in the book's frame (seen with Contents
             // open), so a press AppKit saw on the text closes the panel as well. Whichever
             // of this and the frame's pointerdown comes first closes it; the other finds
@@ -2193,28 +2290,22 @@
           },
         ),
       )
-      // X3: follow VoiceOver's scrolling while it runs.
-      const srTimer = window.setInterval(
-        () => active && engine?.watchExternalScroll(screenReader()),
-        2000,
-      )
-      engine.watchExternalScroll(screenReader())
-      cleanups.push(() => clearInterval(srTimer))
+      if (scope.isDisposed()) return
 
-      cleanups.push(handle('history.back', { run: goBack, enabled: () => history.canGoBack }))
-      cleanups.push(handle('chapter.next', { run: () => void engine?.nextSection() }))
-      cleanups.push(
+      scope.addCleanup(handle('history.back', { run: goBack, enabled: () => history.canGoBack }))
+      scope.addCleanup(handle('chapter.next', { run: () => void engine?.nextSection() }))
+      scope.addCleanup(
         handle('chapter.previous', {
           run: () => void engine?.prevSection(),
         }),
       )
-      cleanups.push(handle('layer.close', { run: () => dispatch({ type: 'escape' }) }))
-      cleanups.push(handle('navigator.contents', { run: openContents }))
-      cleanups.push(handle('goto.open', { run: () => openGoTo() }))
-      cleanups.push(handle('search.open', { run: openSearch }))
+      scope.addCleanup(handle('layer.close', { run: () => dispatch({ type: 'escape' }) }))
+      scope.addCleanup(handle('navigator.contents', { run: openContents }))
+      scope.addCleanup(handle('goto.open', { run: () => openGoTo() }))
+      scope.addCleanup(handle('search.open', { run: openSearch }))
       // A3, K6: H and N (and ⇧⌘H, ⇧⌘N) on the selection or a clicked highlight.
       const onSelectionOrHighlight = () => !!selection || bar?.mode === 'existing'
-      cleanups.push(
+      scope.addCleanup(
         handle('selection.highlight', {
           run: () => {
             if (selection) highlightSelection(annotations.lastColor)
@@ -2223,22 +2314,22 @@
           enabled: onSelectionOrHighlight,
         }),
       )
-      cleanups.push(
+      scope.addCleanup(
         handle('selection.note', {
           run: () => (selection ? noteOnSelection() : bar?.id && openNote(bar.id)),
           enabled: onSelectionOrHighlight,
         }),
       )
       // A2, K7: F6 moves focus into the bar.
-      cleanups.push(
+      scope.addCleanup(
         handle('selection.focusBar', {
           run: () => selectionBar?.focusFirst(),
           enabled: () => barOpen,
         }),
       )
-      cleanups.push(handle('navigator.notes', { run: openNotes }))
+      scope.addCleanup(handle('navigator.notes', { run: openNotes }))
       // A11, K7: F7 caret browsing (T3: our own caret; WebKit has none).
-      cleanups.push(
+      scope.addCleanup(
         handle('reader.caretBrowsing', {
           run: () => {
             const on = !engine?.caretBrowsing
@@ -2252,18 +2343,20 @@
         const el = document.activeElement
         return el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
       }
-      cleanups.push(
+      scope.addCleanup(
         handle('edit.undo', {
           run: () => (inTextField() ? document.execCommand('undo') : undo.undo()),
           enabled: () => inTextField() || undo.canUndo,
         }),
       )
       const hasResults = () => searchState.count > 0
-      cleanups.push(handle('search.next', { run: () => stepResult(1), enabled: hasResults }))
-      cleanups.push(handle('search.previous', { run: () => stepResult(-1), enabled: hasResults }))
+      scope.addCleanup(handle('search.next', { run: () => stepResult(1), enabled: hasResults }))
+      scope.addCleanup(
+        handle('search.previous', { run: () => stepResult(-1), enabled: hasResults }),
+      )
       // B8: Pages and Scroll, from the commands and the Aa popover (this book only).
       for (const mode of ['pages', 'scroll'] as const)
-        cleanups.push(
+        scope.addCleanup(
           handle(`layout.${mode}`, {
             run: () => void switchMode(mode),
             enabled: () => readingMode !== mode && engine?.fixedLayout !== true,
@@ -2272,7 +2365,7 @@
       // K8: ⌘+ ⌘− ⌘0 change the text size (all books). A fixed-layout book zooms its
       // page instead (I17, E2), and the image view zooms the image (N11).
       const zooms = () => engine?.fixedLayout === true || imageOpen
-      cleanups.push(
+      scope.addCleanup(
         handle('text.larger', {
           run: () =>
             imageOpen
@@ -2282,7 +2375,7 @@
                 : setFont(stepTextSize(fontPx, 1)),
         }),
       )
-      cleanups.push(
+      scope.addCleanup(
         handle('text.smaller', {
           run: () =>
             imageOpen
@@ -2292,21 +2385,21 @@
                 : setFont(stepTextSize(fontPx, -1)),
         }),
       )
-      cleanups.push(
+      scope.addCleanup(
         handle('text.reset', {
           run: () =>
             imageOpen ? (imageZoom = 1) : zooms() ? setZoom(1) : setFont(DEFAULT_TEXT_SIZE),
         }),
       )
-      cleanups.push(handle('reader.settings', { run: openAa }))
-      cleanups.push(
+      scope.addCleanup(handle('reader.settings', { run: openAa }))
+      scope.addCleanup(
         handle('selection.lookUp', { run: lookUpSelection, enabled: () => selection !== null }),
       )
-      cleanups.push(
+      scope.addCleanup(
         handle('reader.simplifyStyles', { run: toggleSimplified, enabled: () => !fixedBook }),
       )
       // G2: changes made in the Settings window apply here at once.
-      cleanups.push(
+      scope.addCleanup(
         await onSettingChanged(({ key, value }) => {
           if (key === 'fontPx') setFont(Number(value))
           else if (
@@ -2322,20 +2415,25 @@
           else if (key === 'pageTurnCrossfade') crossfadeTurns = value === 'on'
         }),
       )
+      if (scope.isDisposed()) return
       // L18: how much of the book is code or tables, measured once in idle time.
       const shareKey = `codeShare:${book.id}`
       const known = await ipc.settingGet(shareKey)
+      if (scope.isDisposed()) return
       if (known !== null) codeHeavy = Number(known) > CODE_HEAVY_SHARE
-      else if (!engine.fixedLayout)
+      else if (!engine.fixedLayout) {
         // After the book has settled: measuring parses every chapter.
-        void new Promise((r) => setTimeout(r, CODE_SHARE_DELAY_MS))
-          .then(() => (unmounted || !engine ? null : engine.codeShare()))
-          .then((share) => {
+        const codeShareTimer = window.setTimeout(() => {
+          if (scope.isDisposed() || !engine) return
+          void engine.codeShare().then((share) => {
             // A book closed meanwhile is measured next time it opens.
-            if (share === null || Number.isNaN(share) || unmounted) return
+            if (Number.isNaN(share) || scope.isDisposed()) return
             codeHeavy = share > CODE_HEAVY_SHARE
             void ipc.settingSet(shareKey, share.toFixed(3))
           })
+        }, CODE_SHARE_DELAY_MS)
+        scope.addCleanup(() => clearTimeout(codeShareTimer))
+      }
     })()
 
     const onResize = () => {
@@ -2348,40 +2446,42 @@
       clearTimeout(resizeTimer)
       resizeTimer = window.setTimeout(onResize, 120) // L10
     }
+    scope.addCleanup(() => clearTimeout(resizeTimer))
     // V1: Auto follows the system between Paper and Night.
     const scheme = matchMedia('(prefers-color-scheme: dark)')
     const onScheme = () => {
       if (themeChoice !== 'auto') return
       void resolveTheme().then((th) => {
+        if (scope.isDisposed()) return
         theme = th
         relayout()
       })
     }
     scheme.addEventListener('change', onScheme)
+    scope.addCleanup(() => scheme.removeEventListener('change', onScheme))
     const onBlur = () => saveNow()
     const onFocusEdges = () => void refreshEdges()
     window.addEventListener('focus', onFocusEdges)
-    const offQuit = onBeforeQuit(() => {
-      noteCard?.flush() // N5, A6: a note typed just before quitting is saved
-      saveNow()
-      sessions.end()
-      void ipc.settingSet('readingPace', JSON.stringify(pace.toJSON()))
-    })
+    scope.addCleanup(() => window.removeEventListener('focus', onFocusEdges))
+    scope.addCleanup(
+      onBeforeQuit(() => {
+        noteCard?.flush() // N5, A6: a note typed just before quitting is saved
+        saveNow()
+        sessions.end()
+        void ipc.settingSet('readingPace', JSON.stringify(pace.toJSON()))
+      }),
+    )
     const onKeydown = (e: KeyboardEvent) => onPageKey(e, false)
     window.addEventListener('resize', debouncedResize)
+    scope.addCleanup(() => window.removeEventListener('resize', debouncedResize))
     window.addEventListener('blur', onBlur)
+    scope.addCleanup(() => window.removeEventListener('blur', onBlur))
     window.addEventListener('keydown', onKeydown)
+    scope.addCleanup(() => window.removeEventListener('keydown', onKeydown))
     return () => {
-      unmounted = true
+      scope.dispose()
       // LK4, LK12: leaving the book cold cancels a lookup still pending.
       cancelLookupRequest()
-      window.removeEventListener('resize', debouncedResize)
-      window.removeEventListener('blur', onBlur)
-      window.removeEventListener('keydown', onKeydown)
-      window.removeEventListener('focus', onFocusEdges)
-      scheme.removeEventListener('change', onScheme)
-      offQuit()
-      cleanups.forEach((c) => c())
       saveNow()
       sessions.end()
       void ipc.settingSet('readingPace', JSON.stringify(pace.toJSON()))

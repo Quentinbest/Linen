@@ -28,6 +28,18 @@ describe('N9 notes', () => {
     expect(referencedFootnoteAsides(doc).map((e) => e.id)).toEqual(['n1', 'n2'])
   })
 
+  it('ignores malformed percent-encoding in footnote hrefs without dropping valid notes', () => {
+    const malformed = xhtml(`
+      <p>Broken<a epub:type="noteref" href="#bad%ZZ">?</a> and
+         valid<a epub:type="noteref" href="#n1">1</a> and
+         encoded<a epub:type="noteref" href="#note%202">2</a>.</p>
+      <aside id="n1" epub:type="footnote"><p>Valid note</p></aside>
+      <aside id="note 2" epub:type="footnote"><p>Encoded note</p></aside>
+      <aside id="bad%ZZ" epub:type="footnote"><p>Raw id note</p></aside>`)
+    expect(() => referencedFootnoteAsides(malformed)).not.toThrow()
+    expect(referencedFootnoteAsides(malformed).map((e) => e.id)).toEqual(['n1', 'note 2', 'bad%ZZ'])
+  })
+
   it('finds the note around a target, also inside endnote lists', () => {
     expect(noteContainer(doc.getElementById('n1')!).id).toBe('n1')
     expect(noteContainer(doc.getElementById('t1')!).localName).toBe('li')

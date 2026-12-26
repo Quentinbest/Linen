@@ -29,12 +29,21 @@ export function noteContainer(target: Element): Element {
   return target.closest('li, aside') ?? target.closest('p') ?? target
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch (err) {
+    if (err instanceof URIError) return value
+    throw err
+  }
+}
+
 /** Footnote asides that a note reference in the same document points at (hidden from the flow). */
 export function referencedFootnoteAsides(doc: Document): Element[] {
   const ids = new Set(
     Array.from(doc.querySelectorAll('a[href^="#"]'))
       .filter(isNoteRef)
-      .map((a) => decodeURIComponent(a.getAttribute('href')!.slice(1))),
+      .map((a) => safeDecodeURIComponent(a.getAttribute('href')!.slice(1))),
   )
   return Array.from(doc.querySelectorAll('aside')).filter(
     (el) => el.id && ids.has(el.id) && /\b(footnote|doc-footnote)\b/.test(semantics(el)),

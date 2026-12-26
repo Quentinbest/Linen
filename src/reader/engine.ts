@@ -32,6 +32,7 @@ import {
 import { transformContent } from './content'
 import type { PublisherStyles } from './typography'
 import { isNoteRef, noteContainer, referencedFootnoteAsides } from './notes'
+import { runScrollSlide } from './lifecycle'
 import { extractText, offsetAt, rangeFor, type ExtractedText } from '../lib/search/extract'
 import { MIN_SIDE_MARGIN, type Layout } from './layout'
 import type { EntryLoader } from './loader'
@@ -372,6 +373,8 @@ export class ReaderEngine {
   #hadSelection = false
   #caret: { color: string } | null = null
   #closed = false
+  #active = true
+  #watchingExternalScroll = false
   #extraStyles = ''
   #publisher: PublisherStyles = 'balanced'
   /**
@@ -445,9 +448,10 @@ export class ReaderEngine {
     this.#prev = { view: this.#createView(), unit: null, ready: Promise.resolve() }
     this.#show(this.#current)
     host.addEventListener('scroll', () => {
-      if (this.#mode !== 'scroll' || this.#scrollFrame) return
+      if (this.#closed || !this.#active || this.#mode !== 'scroll' || this.#scrollFrame) return
       this.#scrollFrame = requestAnimationFrame(() => {
         this.#scrollFrame = 0
+        if (this.#closed || !this.#active) return
         this.#onScroll()
       })
     })
@@ -1549,15 +1553,45 @@ export class ReaderEngine {
     }
   }
 
+  /** S14: pause background timers while a warm book sits behind the library. */
+  setActive(active: boolean) {
+    if (this.#closed || this.#active === active) return
+    this.#active = active
+    if (!active) {
+      this.#stopHeightTimer()
+      this.#stopWatchTimer()
+      if (this.#scrollFrame) {
+        cancelAnimationFrame(this.#scrollFrame)
+        this.#scrollFrame = 0
+      }
+      return
+    }
+    if (this.#mode === 'scroll') this.#startHeightTimer()
+    if (this.#watchingExternalScroll) this.#startWatchTimer()
+  }
+
   /**
    * X3 (Spike C): VoiceOver scrolls the paginator to follow its cursor, and
    * foliate-js neither notices nor snaps to a page. While a screen reader runs,
    * watch the page and report the move.
    */
   watchExternalScroll(on: boolean) {
-    cancelAnimationFrame(this.#watchTimer)
-    if (!on) return
+    this.#watchingExternalScroll = on
+    if (!on) {
+      this.#stopWatchTimer()
+      return
+    }
+    this.#startWatchTimer()
+  }
+
+  #startWatchTimer() {
+    this.#stopWatchTimer()
+    if (this.#closed || !this.#active || !this.#watchingExternalScroll) return
     const tick = () => {
+      if (this.#closed || !this.#active || !this.#watchingExternalScroll) {
+        this.#watchTimer = 0
+        return
+      }
       // In Scroll mode VoiceOver scrolls the host, and the scroll handler follows it.
       if (this.#mode === 'scroll') {
         this.#watchTimer = requestAnimationFrame(tick)
@@ -1583,11 +1617,20 @@ export class ReaderEngine {
     this.#watchTimer = requestAnimationFrame(tick)
   }
 
+  #stopWatchTimer() {
+    if (!this.#watchTimer) return
+    cancelAnimationFrame(this.#watchTimer)
+    this.#watchTimer = 0
+  }
+
   close() {
     this.#closed = true
-    cancelAnimationFrame(this.#watchTimer)
+    this.#active = false
+    this.#watchingExternalScroll = false
+    this.#stopWatchTimer()
     cancelAnimationFrame(this.#scrollFrame)
-    clearInterval(this.#heightTimer)
+    this.#scrollFrame = 0
+    this.#stopHeightTimer()
     for (const view of this.#views()) {
       // foliate-js throws when closing a view that never showed a section
       // (a neighbour of a very short book); remove it regardless.
@@ -1891,10 +1934,10 @@ export class ReaderEngine {
    * holds the target is laid out first, so foliate never anchors to hidden text.
    */
   async #navigate(target: string | number | { fraction: number }) {
-    const seq = this.#mode === 'scroll' ? ++this.#stackSeq : 0
-    if (seq) this.#scrollPin = { target, view: null, y: NaN }
     const resolved = this.#current.resolveNavigation(target) as { index: number } | undefined
     if (!resolved) return
+    const seq = this.#mode === 'scroll' ? ++this.#stackSeq : 0
+    if (seq) this.#scrollPin = { target, view: null, y: NaN }
     const view = seq ? this.#scrollViewFor(resolved.index) : this.#current
     if (this.#indexOf(view) === resolved.index) {
       const c = this.#chunksOf(view)
@@ -2046,6 +2089,18 @@ export class ReaderEngine {
   /** Scroll mode scrolls from the native stream only; the host's own wheel scrolling would double it. */
   #blockWheel = (e: WheelEvent) => e.preventDefault()
 
+  #startHeightTimer() {
+    if (this.#closed || !this.#active || this.#mode !== 'scroll' || this.#heightTimer) return
+    // Heights change as fonts and images arrive; keep the stack in step.
+    this.#heightTimer = window.setInterval(() => this.#checkHeights(), 250)
+  }
+
+  #stopHeightTimer() {
+    if (!this.#heightTimer) return
+    clearInterval(this.#heightTimer)
+    this.#heightTimer = 0
+  }
+
   #enterScroll() {
     this.#mode = 'scroll'
     this.#host.addEventListener('wheel', this.#blockWheel, { passive: false })
@@ -2054,15 +2109,16 @@ export class ReaderEngine {
     this.#spacer ??= Object.assign(document.createElement('div'), { className: 'linen-spacer' })
     Object.assign(this.#spacer.style, { position: 'absolute', left: '0', width: '1px', top: '0' })
     this.#host.append(this.#spacer)
-    // Heights change as fonts and images arrive; keep the stack in step.
-    this.#heightTimer = window.setInterval(() => this.#checkHeights(), 250)
+    this.#startHeightTimer()
   }
 
   #leaveScroll() {
     this.#mode = 'pages'
+    this.#stackSeq++
+    this.#stackBusy = false
     this.#scrollPin = null
     this.#host.removeEventListener('wheel', this.#blockWheel)
-    clearInterval(this.#heightTimer)
+    this.#stopHeightTimer()
     this.#host.scrollTop = 0
     this.#host.style.overflowY = ''
     this.#host.style.overflowX = ''
@@ -2334,31 +2390,29 @@ export class ReaderEngine {
 
   /** Load the next unit below or the previous one above when the reader nears the stack's end. */
   async #slide(i: number) {
-    const slots = this.#slots
-    const forward = i === slots.length - 1
-    const backward = i === 0
-    if (!forward && !backward) return
-    const edge = slots[i]
-    const unit = this.#adjacentUnit(forward ? 1 : -1, edge.view)
-    if (!unit) return
-    this.#stackBusy = true
-    try {
-      const inUse = new Set(slots.map((x) => x.view))
-      const free = this.#views().find((v) => v !== this.#counter && !inUse.has(v))
-      // Three views at most: recycle the one at the far end.
-      const view = free ?? (forward ? slots[0].view : slots[slots.length - 1].view)
-      if (!free) {
-        if (forward) slots.shift()
-        else slots.pop()
-      }
-      const slot = await this.#loadUnit(view, unit)
-      if (forward) slots.push(slot)
-      else slots.unshift(slot)
-      // The slot being read keeps its place on screen.
-      this.#placeSlots(slots.indexOf(edge))
-    } finally {
-      this.#stackBusy = false
-    }
+    await runScrollSlide({
+      index: i,
+      readState: () => ({
+        closed: this.#closed,
+        mode: this.#mode,
+        seq: this.#stackSeq,
+        slots: this.#slots,
+      }),
+      adjacentUnit: (dir, edge) => this.#adjacentUnit(dir, edge.view),
+      pickView: (slots, forward) => {
+        const inUse = new Set(slots.map((x) => x.view))
+        const free = this.#views().find((v) => v !== this.#counter && !inUse.has(v))
+        // Three views at most: recycle the one at the far end.
+        return free
+          ? { view: free, recycled: false }
+          : { view: forward ? slots[0].view : slots[slots.length - 1].view, recycled: true }
+      },
+      loadUnit: (view, unit) => this.#loadUnit(view, unit),
+      placeSlots: (anchor) => this.#placeSlots(anchor),
+      setBusy: (busy) => {
+        this.#stackBusy = busy
+      },
+    })
   }
 
   /** Report the place at the top of the window: the first text below the top fade. */

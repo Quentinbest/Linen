@@ -76,6 +76,28 @@ describe('L16 chunks', () => {
     expect(chunkOf(c, d.querySelector('section'))).toBe(0)
   })
 
+  it('finds the chunk of a cross-realm block Element where instanceof Element is false', () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    try {
+      const otherDoc = iframe.contentDocument!
+      const section = otherDoc.createElement('section')
+      otherDoc.body.append(section)
+      for (let i = 0; i < 20; i++) {
+        const p = otherDoc.createElement('p')
+        p.textContent = `${i}`.padEnd(100, '.')
+        section.append(p)
+      }
+      const c = computeChunks(otherDoc, 1000)
+      const lastOfChunk0 = c.blocks[9]
+      // Prove the test actually crosses realms: host Element check is false.
+      expect(lastOfChunk0 instanceof Element).toBe(false)
+      expect(chunkOf(c, lastOfChunk0)).toBe(0)
+    } finally {
+      iframe.remove()
+    }
+  })
+
   it('maps a place in a chunk to a place in the section', () => {
     const c = computeChunks(doc(100), 1000)
     expect(sectionFraction(c, 0, 0)).toBe(0)
