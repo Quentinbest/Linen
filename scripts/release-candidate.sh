@@ -7,6 +7,7 @@
 # Nothing is deleted: whatever is replaced is moved aside.
 #
 #   scripts/release-candidate.sh v0.5.2              install the candidate
+#   scripts/release-candidate.sh --check-ready v0.5.2  verify acceptance doc + E2E receipt before publishing
 #   scripts/release-candidate.sh --restore <backup>  put that backup back
 #
 # LINEN_RC_APP and LINEN_RC_DATA point it at another app and library folder, and
@@ -38,6 +39,15 @@ put_back() {
   if [ -e "$3" ]; then ditto "$3" "$1"; elif [ ! -e "$4" ]; then fail "$3 and $4 are both missing"; fi
 }
 
+if [ "${1:-}" = "--check-ready" ]; then
+  TAG=${2:-}
+  case $TAG in
+    v[0-9]*.[0-9]*.[0-9]*) ;;
+    *) fail "usage: release-candidate.sh --check-ready vX.Y.Z" ;;
+  esac
+  exec python3 "$ROOT/scripts/check-release-ready.py" --strict --receipt-dir "$ROOT/.local" "$ROOT/docs/releases/$TAG.md"
+fi
+
 if [ "${1:-}" = "--restore" ]; then
   B=${2:-}
   [ -n "$B" ] || fail "usage: release-candidate.sh --restore <backup folder>"
@@ -57,8 +67,9 @@ fi
 TAG=${1:-}
 case $TAG in
   v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) fail "usage: release-candidate.sh vX.Y.Z | --restore <backup folder>" ;;
+  *) fail "usage: release-candidate.sh vX.Y.Z | --check-ready vX.Y.Z | --restore <backup folder>" ;;
 esac
+[ -f "$ROOT/docs/releases/$TAG.md" ] || fail "missing release acceptance doc: docs/releases/$TAG.md"
 VERSION=${TAG#v}
 case $(uname -m) in
   arm64) ARCH=aarch64 ;;
@@ -114,4 +125,6 @@ ditto "$CAND" "$APP"
 echo "Linen $VERSION ($ARCH) is installed at $APP, checked against the update key."
 echo "Backup of the library and the previous app: $BACKUP"
 echo "To undo: scripts/release-candidate.sh --restore \"$BACKUP\""
+echo "Before publishing the draft, record each scenario result in docs/releases/$TAG.md and run:"
+echo "  scripts/release-candidate.sh --check-ready $TAG"
 if [ "${LINEN_RC_NO_OPEN:-}" != 1 ]; then open "$APP"; fi
