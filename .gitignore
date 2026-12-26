@@ -26,8 +26,8 @@ docs/visual/diff/
 # Local agent settings
 .claude/settings.local.json
 
-# WF18: private trial records and verification evidence
-/.local/workflow/
+# WF8/WF18: local E2E receipts, private trial records, and verification evidence
+/.local/
 
 # Secrets: the repository is public (the update key lives in ~/.tauri)
 .env

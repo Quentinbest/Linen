@@ -39,11 +39,16 @@ jobs:
             *) echo "Run the release on a vX.Y.Z tag, not $GITHUB_REF"; exit 1 ;;
           esac
           conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
           test "v$conf" = "$GITHUB_REF_NAME" ||
             { echo "tag $GITHUB_REF_NAME but tauri.conf.json says $conf"; exit 1; }
+          test "$pkg" = "$conf" ||
+            { echo "package.json says $pkg but tauri.conf.json says $conf"; exit 1; }
           test "$cargo" = "$conf" ||
             { echo "Cargo.toml says $cargo but tauri.conf.json says $conf"; exit 1; }
+          test -f "docs/releases/$GITHUB_REF_NAME.md" ||
+            { echo "docs/releases/$GITHUB_REF_NAME.md is missing"; exit 1; }
       # Every release has a summary in CHANGELOG.md; it becomes the draft's notes.
       - name: The release notes from CHANGELOG.md
         run: |
