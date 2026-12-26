@@ -914,7 +914,7 @@ export class ReaderEngine {
       this.#hadSelection = false
       return
     }
-    const anchorRange = rangeFor(doc, x, start, end) ?? range
+    const anchorRange = rangeFor(x, start, end) ?? range
     const rects = this.#screenRects(anchorRange) ?? this.#screenRects(range)
     if (!rects) return
     this.#hadSelection = true
