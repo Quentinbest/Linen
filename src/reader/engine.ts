@@ -184,8 +184,7 @@ export function drawSearchMarks(params: {
   const activeRange =
     activeIndex >= 0 ? rangeForMark(marks[activeIndex].start, marks[activeIndex].end) : null
   const activeRawRects = activeRange ? activeRange.getClientRects().length : 0
-  const activeRectBudget =
-    activeRange && activeRawRects > 0 ? Math.min(budget, activeRawRects) : 0
+  const activeRectBudget = activeRange && activeRawRects > 0 ? Math.min(budget, activeRawRects) : 0
   let softBudget = Math.max(0, budget - activeRectBudget)
 
   const softStyle: MarkStyle = { fill: colors.tint, stroke: colors.outline, width: 1 }
@@ -905,22 +904,24 @@ export class ReaderEngine {
       this.#hadSelection = false
       return
     }
-    const rects = this.#screenRects(range)
     const x = this.#extracted(doc)
     const start = offsetAt(x, range.startContainer, range.startOffset, 'start')
     const end = offsetAt(x, range.endContainer, range.endOffset, 'end')
-    if (!rects || start === null || end === null || end <= start) return
+    if (start === null || end === null || end <= start) return
     const text = x.text.slice(start, end)
     if (!text.trim()) {
       if (this.#hadSelection) this.#selection.forEach((l) => l(null))
       this.#hadSelection = false
       return
     }
+    const anchorRange = rangeFor(doc, x, start, end) ?? range
+    const rects = this.#screenRects(anchorRange) ?? this.#screenRects(range)
+    if (!rects) return
     this.#hadSelection = true
     const event = {
       index,
-      range,
-      cfi: view.getCFI(index, range),
+      range: anchorRange,
+      cfi: view.getCFI(index, anchorRange),
       start,
       end,
       text,
