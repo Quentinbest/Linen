@@ -7944,24 +7944,23 @@ export async function spikeE2E(): Promise<SpikeResult> {
   checks.push({
     id: 'catalog-browse-install',
     description:
-      'Settings > Extensions Browse tab fetches signed catalog, searches locally, downloads/verifies, opens consent modal, and installs',
-    optIn: true,
+      'Settings > Extensions Browse tab fetches signed catalog, searches locally, opens consent modal before download, supports cancel, then downloads/verifies and installs',
     run: async () => {
       await invoke('spike_catalog_server')
       const existing = await invoke<{ manifest: { id: string } }[]>('extensions_list')
       if (existing.some((x) => x.manifest.id === 'org.example.dictionary')) {
         await invoke('extension_remove', { id: 'org.example.dictionary', deleteData: true })
       }
+      const { unmount } = await import('svelte')
       const { default: Preferences } = await import('../prefs/Preferences.svelte')
       const host = document.createElement('div')
       host.style.cssText = 'position:fixed;inset:0;z-index:100;background:var(--ground)'
       document.body.append(host)
-      mount(Preferences, { target: host })
+      const prefs = mount(Preferences, { target: host })
       try {
         await settled(700)
         host.querySelector<HTMLButtonElement>('#prefs-extensions')!.click()
         await settled(800)
-        await invoke('spike_capture', { name: 'catalog-01-installed' })
 
         const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
         const browseTab = tabs.find((b) => /browse/i.test(b.textContent ?? ''))
@@ -7973,37 +7972,60 @@ export async function spikeE2E(): Promise<SpikeResult> {
           () => host.querySelector('[data-catalog-extension="org.example.dictionary"]'),
           5000,
         )
-        await settled(900)
-        await invoke('spike_capture', { name: 'catalog-02-browse' })
+        await settled(600)
 
         const search = host.querySelector<HTMLInputElement>('input[type="search"]')
         if (!search) return 'Browse search input not found'
         search.value = 'Night Owl'
         search.dispatchEvent(new Event('input', { bubbles: true }))
-        await settled(700)
+        await settled(500)
         const filteredRows = host.querySelectorAll('[data-catalog-extension]')
         if (filteredRows.length !== 1) return `expected 1 filtered row, got ${filteredRows.length}`
-        await invoke('spike_capture', { name: 'catalog-03-search' })
 
         search.value = ''
         search.dispatchEvent(new Event('input', { bubbles: true }))
-        await settled(600)
+        await settled(500)
 
-        const dictRow = host.querySelector<HTMLElement>(
-          '[data-catalog-extension="org.example.dictionary"]',
-        )
-        const getBtn = dictRow?.querySelector<HTMLButtonElement>('button.primary')
+        const getDictBtn = () =>
+          host
+            .querySelector<HTMLElement>('[data-catalog-extension="org.example.dictionary"]')
+            ?.querySelector<HTMLButtonElement>('button.primary')
+        const getBtn = getDictBtn()
         if (!getBtn) return 'Get button for Dictionary not found'
         getBtn.click()
 
-        const modal = await waitFor(
+        // P5, G1: clicking Get opens the consent modal immediately before downloading;
+        // Cancel closes it without installing.
+        const firstModal = await waitFor(
           'consent modal',
           () => host.querySelector<HTMLElement>('dialog[open]'),
           5000,
         )
-        await settled(900)
-        await invoke('spike_capture', { name: 'catalog-04-consent' })
+        const cancelBtn = firstModal.querySelector<HTMLButtonElement>('.buttons .btn:not(.primary)')
+        if (!cancelBtn) return 'Cancel button in consent modal not found'
+        cancelBtn.click()
+        await waitFor('consent modal closed', () => !host.querySelector('dialog[open]'), 5000)
 
+        const afterCancel = await invoke<{ manifest: { id: string } }[]>('extensions_list')
+        if (afterCancel.some((x) => x.manifest.id === 'org.example.dictionary')) {
+          return 'Dictionary was installed despite cancelling consent modal'
+        }
+
+        const retryGetBtn = await waitFor(
+          're-enabled Get button after cancel',
+          () => {
+            const btn = getDictBtn()
+            return btn && !btn.disabled ? btn : null
+          },
+          5000,
+        )
+        retryGetBtn.click()
+
+        const modal = await waitFor(
+          'consent modal on second click',
+          () => host.querySelector<HTMLElement>('dialog[open]'),
+          5000,
+        )
         const installBtn = modal.querySelector<HTMLButtonElement>('.primary')
         if (!installBtn) return 'Install button in consent modal not found'
         installBtn.click()
@@ -8015,7 +8037,7 @@ export async function spikeE2E(): Promise<SpikeResult> {
             !host.querySelector('dialog[open]'),
           5000,
         )
-        await settled(800)
+        await settled(600)
 
         const installedTab = tabs.find((b) => /installed/i.test(b.textContent ?? ''))
         installedTab?.click()
@@ -8024,11 +8046,14 @@ export async function spikeE2E(): Promise<SpikeResult> {
           () => host.querySelector('[data-extension="org.example.dictionary"]'),
           5000,
         )
-        await settled(900)
-        await invoke('spike_capture', { name: 'catalog-05-after-install' })
         return 'ok'
       } finally {
+        void unmount(prefs)
         host.remove()
+        await invoke('extension_remove', {
+          id: 'org.example.dictionary',
+          deleteData: true,
+        }).catch(() => {})
       }
     },
   })

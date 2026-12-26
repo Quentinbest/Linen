@@ -33,6 +33,8 @@ jobs:
       # Fails when docs/rule-index.md no longer matches the plan and docs/decisions.md;
       # `pnpm rules:index` rewrites it.
       - run: pnpm rules:check
+      # Fails when docs/PROGRESS.md E2E check count drifts from src/spikes/e2e.ts (WF8).
+      - run: pnpm counts:check
 
   build:
     name: Build (${{ matrix.os }})
