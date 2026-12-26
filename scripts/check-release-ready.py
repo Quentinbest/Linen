@@ -25,15 +25,15 @@ PLACEHOLDER_EXACT_RE = re.compile(
     re.IGNORECASE,
 )
 PLACEHOLDER_TOKEN_RE = re.compile(
-    r"\b(?:tbd|todo|pending|wip|skipped)\b",
+    r"\b(?:tbd|todo|pending|wip|skipped|untested|unverified|not\s+run|did\s+not\s+(?:run|test))\b",
     re.IGNORECASE,
 )
 PASS_PREFIX_RE = re.compile(
     r"^(?:pass(?:ed)?|ok|✓|✅)(?:\b|[\s—–:,(/-]|$)",
     re.IGNORECASE,
 )
-QUALIFIED_FAIL_RE = re.compile(
-    r"(?:^(?:pass(?:ed)?|ok)\s*(?:with\s+fail|[/—–-]\s*fail)|\bpartial\s+fail\b)",
+ZERO_NEGATIVE_RE = re.compile(
+    r"\b(?:0|no|zero)\s+(?:errors?|failures?|crashes?|failed)\b",
     re.IGNORECASE,
 )
 FAIL_PREFIX_RE = re.compile(
@@ -41,7 +41,7 @@ FAIL_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 FAIL_TOKEN_RE = re.compile(
-    r"\bfail(?:ed|ing|ure)?\b",
+    r"\b(?:fail(?:ed|ing|ure)?|errors?|crash(?:ed|es|ing)?|broken|blocked|rejected|withdrawn)\b",
     re.IGNORECASE,
 )
 HEX_SHA_RE = re.compile(r"\b([0-9a-f]{7,40})\b", re.IGNORECASE)
@@ -79,17 +79,16 @@ def is_separator_row(cells: list[str]) -> bool:
 
 
 def classify_result_cell(cell: str) -> str | None:
-    """Return an error reason if `cell` is blank, placeholder, or failure; else None."""
+    """Return an error reason if `cell` is blank, placeholder, failure, or not a clear pass."""
     if not cell or PLACEHOLDER_EXACT_RE.match(cell) or PLACEHOLDER_TOKEN_RE.search(cell):
         return f"Result cell is blank or placeholder ({cell!r})"
     if FAIL_PREFIX_RE.match(cell):
         return f"Result cell indicates failure ({cell!r})"
-    if PASS_PREFIX_RE.match(cell):
-        if QUALIFIED_FAIL_RE.search(cell):
-            return f"Result cell indicates partial failure ({cell!r})"
-        return None
-    if FAIL_TOKEN_RE.search(cell):
+    cleaned = ZERO_NEGATIVE_RE.sub("", cell)
+    if FAIL_TOKEN_RE.search(cleaned):
         return f"Result cell indicates failure ({cell!r})"
+    if not PASS_PREFIX_RE.match(cell):
+        return f"Result cell does not record a clear pass ({cell!r})"
     return None
 
 
@@ -237,11 +236,12 @@ def validate_receipt(path: Path, data: dict[str, Any], target_sha: str) -> list[
             errors.append(
                 f"{path}: receipt passed list must include 'D1-no-uncaught-errors'"
             )
-    elif isinstance(passed, int) and not isinstance(passed, bool):
-        passed_count = passed
     else:
         passed_count = -1
-    if passed_count <= 0:
+        errors.append(
+            f"{path}: receipt passed must be a non-empty list of check IDs including 'D1-no-uncaught-errors', got {passed!r}"
+        )
+    if isinstance(passed, list) and passed_count <= 0:
         errors.append(f"{path}: receipt must record passed checks (> 0), got {passed!r}")
 
     failed = data.get("failed")

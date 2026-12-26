@@ -31,9 +31,10 @@ if [ -n "$(git status --porcelain)" ]; then
   TREE_CLEAN=0
 fi
 START_EPOCH=$(date +%s)
+RUN_RC=0
 LINEN_SPACE="${LINEN_SPACE:-}" LINEN_DATA_DIR="$DATA" LINEN_SPIKE="$SPIKE" \
   LINEN_E2E_ONLY="$ONLY" LINEN_SPIKE_TIMEOUT="${LINEN_SPIKE_TIMEOUT:-3000}" \
-  caffeinate -di ./src-tauri/target/release/linen "$@"
+  caffeinate -di ./src-tauri/target/release/linen "$@" || RUN_RC=$?
 
 # Write a full-suite verification receipt for check-release-ready.py --strict (WF8).
 # Filtered runs, non-default spikes, safe-mode/custom-repo runs, and dirty trees never
@@ -42,6 +43,11 @@ if [ "$SPIKE" = "r" ] && [ -z "$ONLY" ] && [ "${LINEN_LOCALE:-en}" = "en" ] &&
   [ -z "${LINEN_SAFE_MODE:-}" ] && [ -z "${LINEN_REPO:-}" ]; then
   COMMIT=$(git rev-parse HEAD)
   RECEIPT_PATH=".local/e2e-receipt-${COMMIT}.json"
+  if [ "$RUN_RC" -ne 0 ]; then
+    rm -f "$RECEIPT_PATH"
+    echo "e2e.sh: suite exited with code $RUN_RC; stale receipt cleared" >&2
+    exit "$RUN_RC"
+  fi
   if [ "$TREE_CLEAN" -ne 1 ]; then
     rm -f "$RECEIPT_PATH"
     echo "e2e.sh: working tree was dirty before run; no receipt written" >&2
@@ -107,3 +113,4 @@ with open(receipt_path, "w", encoding="utf-8") as fh:
 print(f"e2e.sh: wrote receipt {receipt_path} ({len(passed)}/{len(criteria)} passed)")
 PY
 fi
+exit "$RUN_RC"
