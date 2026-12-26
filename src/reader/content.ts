@@ -87,8 +87,19 @@ function serializeHtml(doc: Document): string {
   return doctype + (doc.documentElement?.outerHTML ?? '')
 }
 
-function serializeDocument(doc: Document, xml: boolean): string {
-  return xml ? new XMLSerializer().serializeToString(doc) : serializeHtml(doc)
+function serializeDocument(doc: Document, asXml: boolean, fromHtml = false): string {
+  if (!asXml) return serializeHtml(doc)
+  if (fromHtml) {
+    // HTML parsing stores literal `xmlns="..."` in the null namespace while XMLSerializer
+    // also emits `xmlns` from `namespaceURI`; drop redundant null-namespace copies so
+    // the output never contains duplicate `xmlns` attributes.
+    for (const el of doc.querySelectorAll('[xmlns]')) {
+      if (el.getAttributeNS(null, 'xmlns') === el.namespaceURI) {
+        el.removeAttributeNS(null, 'xmlns')
+      }
+    }
+  }
+  return new XMLSerializer().serializeToString(doc)
 }
 
 function isDisallowedSvgUrl(raw: string): boolean {
@@ -209,14 +220,14 @@ function markBookStylesInDocument(doc: Document): void {
 export function injectDocumentCsp(html: string): string {
   const { doc, xml } = parseHtmlOrXhtml(html, 'application/xhtml+xml')
   injectCspInDocument(doc, xml)
-  return serializeDocument(doc, xml)
+  return serializeDocument(doc, true, !xml)
 }
 
 /** Apply `sanitizeCss` to `<style>` elements and `style` attributes without touching prose. */
 export function sanitizeDocumentStyles(html: string, opts?: TransformOptions): string {
   const { doc, xml } = parseHtmlOrXhtml(html, 'application/xhtml+xml')
   sanitizeStylesInDocument(doc, !opts?.fixedLayout)
-  return serializeDocument(doc, xml)
+  return serializeDocument(doc, true, !xml)
 }
 
 /**
@@ -226,7 +237,7 @@ export function sanitizeDocumentStyles(html: string, opts?: TransformOptions): s
 export function markBookStyles(html: string): string {
   const { doc, xml } = parseHtmlOrXhtml(html, 'application/xhtml+xml')
   markBookStylesInDocument(doc)
-  return serializeDocument(doc, xml)
+  return serializeDocument(doc, true, !xml)
 }
 
 /**
@@ -301,7 +312,7 @@ export function sanitizeHtmlDocument(
   sanitizeStylesInDocument(doc, !opts?.fixedLayout)
   markBookStylesInDocument(doc)
   injectCspInDocument(doc, xml)
-  return serializeDocument(doc, xml)
+  return serializeDocument(doc, mime === 'application/xhtml+xml', !xml)
 }
 
 /** foliate-js `transformTarget` hook: everything the WebView will parse passes through here. */

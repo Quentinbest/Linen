@@ -180,7 +180,10 @@ describe('documents', () => {
     expect(injectDocumentCsp('<html><head><title>t</title></head></html>')).toMatch(
       /<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'/,
     )
-    expect(injectDocumentCsp('<html><body/></html>')).toMatch(/<html><head><meta/)
+    const noHead = injectDocumentCsp('<html><body/></html>')
+    expect(noHead).toMatch(/<html(?:\s+xmlns="[^"]+")?><head><meta/)
+    const parsed = new DOMParser().parseFromString(noHead, 'application/xhtml+xml')
+    expect(parsed.querySelector('parsererror')).toBeNull()
   })
 
   it('handles self-closing <head/> and comment-wrapped <head> cleanly', () => {
@@ -201,17 +204,30 @@ describe('documents', () => {
     }
   })
 
-  it('falls back cleanly to text/html on malformed XHTML without throwing', () => {
+  it('repairs malformed or namespace-less XHTML via text/html and serialises as valid XML', () => {
     const broken =
       '<html><head><title>A & B</title><style>p{position:fixed;font-size:24px}</style></head><body><p>unclosed<br><p style="position:sticky">next</body></html>'
     const out = transformContent(broken, 'application/xhtml+xml') as string
     expect(out).toContain('Content-Security-Policy')
-    const doc = new DOMParser().parseFromString(out, 'text/html')
-    expect(doc.head.firstElementChild?.getAttribute('http-equiv')).toBe('Content-Security-Policy')
+    const doc = new DOMParser().parseFromString(out, 'application/xhtml+xml')
+    expect(doc.querySelector('parsererror')).toBeNull()
+    expect(doc.querySelector('head')?.firstElementChild?.getAttribute('http-equiv')).toBe(
+      'Content-Security-Policy',
+    )
     expect(doc.querySelector('style')?.hasAttribute('data-linen-book')).toBe(true)
     expect(doc.querySelector('style')?.textContent).toContain('position: static')
     expect(doc.querySelector('style')?.textContent).toContain('font-size: 1.5rem')
     expect(doc.querySelectorAll('p')[1]?.getAttribute('style')).toBe('position: static')
+
+    // Well-formed XML lacking xmlns falls back to HTML parsing but must still round-trip as XHTML.
+    const noNs = '<html><head/><body><p>Hello</p></body></html>'
+    const noNsOut = transformContent(noNs, 'application/xhtml+xml') as string
+    const noNsDoc = new DOMParser().parseFromString(noNsOut, 'application/xhtml+xml')
+    expect(noNsDoc.querySelector('parsererror')).toBeNull()
+    expect(noNsDoc.querySelector('head')?.firstElementChild?.getAttribute('http-equiv')).toBe(
+      'Content-Security-Policy',
+    )
+    expect(noNsDoc.querySelector('p')?.textContent).toBe('Hello')
 
     const html5 =
       '<!DOCTYPE html><html><head><style>div > p { color: red; }</style></head><body><p>ok</p></body></html>'
@@ -325,9 +341,14 @@ describe('documents', () => {
     expect(sanitizeSvgDocument(webkitErr)).toBe('<svg xmlns="http://www.w3.org/2000/svg"/>')
 
     const xhtmlFallback = transformContent(webkitErr, 'application/xhtml+xml') as string
-    // Fell back to text/html serialization (void <meta ...> without XML self-closing slash)
+    // Repaired via text/html but still serialised as valid XHTML (no duplicate xmlns, self-closed <meta/>)
     expect(xhtmlFallback).toContain('<meta http-equiv="Content-Security-Policy"')
-    expect(xhtmlFallback).not.toMatch(/<meta[^>]*\/>/)
+    expect(xhtmlFallback).toMatch(/<meta[^>]*\/>/)
+    expect(xhtmlFallback.match(/xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"/g)).toHaveLength(1)
+    const reparsed = new DOMParser().parseFromString(xhtmlFallback, 'application/xhtml+xml')
+    expect(reparsed.querySelector('head')?.firstElementChild?.getAttribute('http-equiv')).toBe(
+      'Content-Security-Policy',
+    )
   })
 
   it('strips SMIL/meta, unsafe URL attrs, paint url(...) in SVG while keeping xmlns:onix', () => {
@@ -385,12 +406,14 @@ describe('documents', () => {
     expect(out).not.toMatch(/evil\.test/)
   })
 
-  it('falls back to text/html when <html> lacks XHTML namespace and preserves epub namespaces', () => {
+  it('repairs namespace-less XHTML via text/html into valid XML and preserves epub namespaces', () => {
     const noNs = '<html><head><title>t</title></head><body><p>hi</p></body></html>'
     const noNsOut = injectDocumentCsp(noNs)
-    // HTML serialization emits void <meta ...> without XML self-closing slash
     expect(noNsOut).toContain('<meta http-equiv="Content-Security-Policy"')
-    expect(noNsOut).not.toMatch(/<meta[^>]*\/>/)
+    expect(noNsOut).toMatch(/<meta[^>]*\/>/)
+    const noNsDoc = new DOMParser().parseFromString(noNsOut, 'application/xhtml+xml')
+    expect(noNsDoc.querySelector('parsererror')).toBeNull()
+    expect(noNsDoc.querySelector('p')?.textContent).toBe('hi')
 
     const epubXhtml = [
       '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">',
