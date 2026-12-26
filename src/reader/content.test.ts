@@ -512,4 +512,45 @@ describe('documents', () => {
       'Content-Security-Policy',
     )
   })
+
+  it('blocks unquoted url(/*) comment-skipping bypasses and preserves token separation after none', () => {
+    const bypass =
+      'a{x:url(/*)}b{position:fixed;font-size:40px;background:url(https://evil.example/x.png)}/*x*/'
+    const out = sanitizeCss(bypass)
+    expect(out).toContain('position: static')
+    expect(out).toContain('font-size: 2.5rem')
+    expect(out).not.toMatch(/position:\s*fixed/i)
+    expect(out).not.toMatch(/evil\.example/)
+
+    const inlineBypass =
+      'background: url(a.png/*); position: fixed; font-size: 40px; background-image: url(https://evil.example/track.png); /* */'
+    const inlineOut = sanitizeCss(inlineBypass)
+    expect(inlineOut).toContain('position: static')
+    expect(inlineOut).toContain('font-size: 2.5rem')
+    expect(inlineOut).not.toMatch(/evil\.example/)
+
+    expect(sanitizeCss('p{background:url("https://evil.test/a.png")no-repeat, #fff}')).toBe(
+      'p{background:none no-repeat, #fff}',
+    )
+  })
+
+  it('strips <?xml-stylesheet?> processing instructions and binds/drops unbound prefixes in XHTML fallback', () => {
+    const svgWithPi =
+      '<?xml version="1.0"?><?xml-stylesheet type="text/css" href="https://evil.example/leak.css"?><svg xmlns="http://www.w3.org/2000/svg"><circle r="10"/></svg>'
+    const svgOut = sanitizeSvgDocument(svgWithPi)
+    expect(svgOut).not.toMatch(/xml-stylesheet|evil\.example/)
+    expect(
+      new DOMParser().parseFromString(svgOut, 'image/svg+xml').querySelector('parsererror'),
+    ).toBeNull()
+
+    const xhtmlUnbound =
+      '<html><head><title>t</title></head><body><p>a &nbsp; b</p><aside epub:type="footnote" bogus:attr="1">fn</aside></body></html>'
+    const xhtmlOut = transformContent(xhtmlUnbound, 'application/xhtml+xml') as string
+    const xhtmlDoc = new DOMParser().parseFromString(xhtmlOut, 'application/xhtml+xml')
+    expect(xhtmlDoc.querySelector('parsererror')).toBeNull()
+    expect(
+      xhtmlDoc.querySelector('aside')?.getAttributeNS('http://www.idpf.org/2007/ops', 'type'),
+    ).toBe('footnote')
+    expect(xhtmlDoc.querySelector('aside')?.hasAttribute('bogus:attr')).toBe(false)
+  })
 })

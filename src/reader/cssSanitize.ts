@@ -202,15 +202,9 @@ function readUrlToken(
   openParenIdx: number,
 ): { token: CssToken; end: number } {
   let i = openParenIdx + 1
-  while (i < s.length) {
-    if (isSpace(s.charCodeAt(i))) {
-      i++
-    } else if (s.charCodeAt(i) === 47 && s.charCodeAt(i + 1) === 42) {
-      i = readCommentEnd(s, i)
-    } else {
-      break
-    }
-  }
+  // CSS Syntax Level 3 §4.3.4/§4.3.6: after `url(`, only whitespace is skipped before
+  // deciding quoted vs unquoted URL; `/*` is literal URL text, never a comment.
+  while (i < s.length && isSpace(s.charCodeAt(i))) i++
 
   let decoded: string
   if (i < s.length && (s.charCodeAt(i) === 34 || s.charCodeAt(i) === 39)) {
@@ -244,9 +238,7 @@ function readUrlToken(
         i++
         break
       }
-      if (c === 47 && s.charCodeAt(i + 1) === 42) {
-        i = readCommentEnd(s, i)
-      } else if (c === 92 && i + 1 < s.length) {
+      if (c === 92 && i + 1 < s.length) {
         const escEnd = readEscapeEnd(s, i)
         body += s.slice(i, escEnd)
         i = escEnd
@@ -539,8 +531,19 @@ export function sanitizeCss(css: string, opts?: CssSanitizeOptions): string {
     }
 
     if (tok.kind === 'url') {
-      out.push(tok.remote ? 'none' : tok.raw)
-      prevToken = tok
+      if (tok.remote) {
+        const replacement: CssToken = { kind: 'ident', raw: 'none', value: 'none' }
+        out.push('none')
+        if (needsSeparator(replacement, tokens[i + 1])) {
+          out.push(' ')
+          prevToken = { kind: 'space', raw: ' ' }
+        } else {
+          prevToken = replacement
+        }
+      } else {
+        out.push(tok.raw)
+        prevToken = tok
+      }
       i++
       continue
     }

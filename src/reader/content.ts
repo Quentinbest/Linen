@@ -87,6 +87,31 @@ function serializeHtml(doc: Document): string {
   return doctype + (doc.documentElement?.outerHTML ?? '')
 }
 
+const STANDARD_XML_PREFIXES: Record<string, string> = {
+  epub: 'http://www.idpf.org/2007/ops',
+  xlink: 'http://www.w3.org/1999/xlink',
+}
+
+function stripProcessingInstructions(root: Node): void {
+  const remove: Node[] = []
+  const walk = (node: Node) => {
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 7) remove.push(child)
+      else if (child.hasChildNodes()) walk(child)
+    }
+  }
+  walk(root)
+  for (const pi of remove) pi.parentNode?.removeChild(pi)
+}
+
+function hasPrefixInScope(el: Element, prefix: string): boolean {
+  const decl = `xmlns:${prefix}`
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    if (cur.hasAttribute(decl)) return true
+  }
+  return false
+}
+
 function serializeDocument(doc: Document, asXml: boolean, fromHtml = false): string {
   if (!asXml) return serializeHtml(doc)
   if (fromHtml) {
@@ -96,6 +121,26 @@ function serializeDocument(doc: Document, asXml: boolean, fromHtml = false): str
     for (const el of doc.querySelectorAll('[xmlns]')) {
       if (el.getAttributeNS(null, 'xmlns') === el.namespaceURI) {
         el.removeAttributeNS(null, 'xmlns')
+      }
+    }
+    // Bind standard EPUB/XLink prefixes or drop unknown unbound `prefix:attr` attributes
+    // so XMLSerializer output always reparses cleanly as application/xhtml+xml.
+    const root = doc.documentElement
+    if (root) {
+      for (const el of doc.getElementsByTagName('*')) {
+        for (const attr of Array.from(el.attributes)) {
+          const colon = attr.name.indexOf(':')
+          if (colon <= 0) continue
+          const prefix = attr.name.slice(0, colon)
+          if (prefix === 'xml' || prefix === 'xmlns') continue
+          if (hasPrefixInScope(el, prefix)) continue
+          const stdNs = STANDARD_XML_PREFIXES[prefix]
+          if (stdNs) {
+            root.setAttribute(`xmlns:${prefix}`, stdNs)
+          } else {
+            el.removeAttributeNode(attr)
+          }
+        }
       }
     }
   }
@@ -191,6 +236,8 @@ function sanitizeStylesInDocument(doc: Document, convertFontSize: boolean): void
     convertFontSize &&
     (doc.getElementsByTagNameNS(SVG_NS, 'svg').length > 0 ||
       doc.getElementsByTagName('svg').length > 0)
+  // `<style>` inside inline `<svg>` in XHTML still applies document-wide, so L13
+  // font-size conversion intentionally applies to all `<style>` elements here.
   for (const el of doc.getElementsByTagNameNS('*', 'style')) {
     const raw = el.textContent
     if (!raw) continue
@@ -249,6 +296,7 @@ export function markBookStyles(html: string): string {
 export function sanitizeSvgDocument(xml: string): string {
   const doc = new DOMParser().parseFromString(xml, 'image/svg+xml')
   if (hasParserError(doc)) return `<svg xmlns="${SVG_NS}"/>`
+  stripProcessingInstructions(doc)
 
   const elements = Array.from(doc.getElementsByTagName('*'))
   for (const el of elements) {
@@ -309,6 +357,7 @@ export function sanitizeHtmlDocument(
   opts?: TransformOptions,
 ): string {
   const { doc, xml } = parseHtmlOrXhtml(html, mime)
+  if (xml) stripProcessingInstructions(doc)
   sanitizeStylesInDocument(doc, !opts?.fixedLayout)
   markBookStylesInDocument(doc)
   injectCspInDocument(doc, xml)
