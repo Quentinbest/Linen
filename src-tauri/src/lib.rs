@@ -28,9 +28,25 @@ pub fn run() {
                 use tauri::Manager;
                 let app = ctx.app_handle().clone();
                 let path = request.uri().path().to_string();
-                std::thread::spawn(move || {
+                let is_head = request.method() == tauri::http::Method::HEAD;
+                let range = request
+                    .headers()
+                    .get(tauri::http::header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                tauri::async_runtime::spawn_blocking(move || {
                     let state = app.state::<commands::AppState>();
-                    responder.respond(commands::serve_book_media(&state, &path));
+                    let response = commands::serve_book_media(&state, &path, range.as_deref());
+                    let response = if is_head {
+                        let (parts, _) = response.into_parts();
+                        tauri::http::Response::from_parts(
+                            parts,
+                            std::borrow::Cow::Borrowed(&[][..]),
+                        )
+                    } else {
+                        response
+                    };
+                    responder.respond(response);
                 });
             },
         )
@@ -42,7 +58,7 @@ pub fn run() {
                 let app = ctx.app_handle().clone();
                 let id = request.uri().host().unwrap_or_default().to_string();
                 let path = request.uri().path().to_string();
-                std::thread::spawn(move || {
+                tauri::async_runtime::spawn_blocking(move || {
                     let state = app.state::<commands::AppState>();
                     responder.respond(extensions::serve(&state.library.extensions_dir, &id, &path));
                 });
@@ -57,17 +73,24 @@ pub fn run() {
                 let generation = request.uri().host().unwrap_or_default().to_string();
                 let path = request.uri().path().to_string();
                 let query = request.uri().query().unwrap_or_default().to_string();
-                std::thread::spawn(move || {
+                tauri::async_runtime::spawn_blocking(move || {
                     let state = app.state::<commands::AppState>();
                     let dicts = app.state::<dictionaries::state::DictState>();
                     // Only an active generation, or one an open peek still uses (DX2).
-                    let active = state
-                        .store
-                        .lock()
-                        .unwrap()
+                    let Ok(store) = state.store.lock() else {
+                        responder.respond(
+                            tauri::http::Response::builder()
+                                .status(tauri::http::StatusCode::INTERNAL_SERVER_ERROR)
+                                .body(std::borrow::Cow::Borrowed(&[][..]))
+                                .unwrap(),
+                        );
+                        return;
+                    };
+                    let active = store
                         .dictionaries()
                         .map(|d| d.iter().any(|d| d.generation == generation))
                         .unwrap_or(false);
+                    drop(store);
                     let opened = (active || dicts.pinned(&generation))
                         .then(|| dicts.open(&generation))
                         .flatten();
