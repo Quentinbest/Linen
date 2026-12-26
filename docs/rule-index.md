@@ -6,7 +6,7 @@ Every rule ID in the plan, with the owner decisions that change it. **When a rul
 It is found by matching text, so it can miss a decision or list one twice: it helps you find things, and `docs/decisions.md` is the record. Known gaps: issue #60.
 Look up one rule with its code and e2e checks: `python3 scripts/rule-index.py S9`.
 
-187 rules; 49 changed or settled by a decision.
+187 rules; 50 changed or settled by a decision.
 
 | Rule | Plan | Rule text (abridged) | Decisions (docs/decisions.md) |
 |---|---|---|---|
@@ -41,11 +41,11 @@ Look up one rule with its code and e2e checks: `python3 scripts/rule-index.py S9
 | C5 | L726 | Decision (accepted default): Both are 1.1; the MVP relies on the sanitiser and comfort overrides (L13, L14);… | Approved 2026-10-01 (release 1.1, and item 31) |
 | C6 | L727 | Decision (accepted default): The platform label in menus (“Show in Finder” / “Show in Explorer” / “Show in Fi… |  |
 | D1 | L779 | Item: Privacy: telemetry and crash reporting (opt-in or none). The design promises books “stay on this device… | Approved 2026-09-26 (Phases 7–8 review) |
-| D2 | L780 | Item: Backup, export and restore of all user data; uninstall behaviour; Decide by: Phase 6 start | Approved 2026-09-25 (Phases 3–6 review) |
+| D2 | L780 | Item: Backup, export and restore of all user data; uninstall behaviour; Decide by: Phase 6 start | Decision record<br>Approved 2026-09-25 (Phases 3–6 review) |
 | D3 | L781 | Item: Distribution channels. The Mac App Store sandbox limits file access and extensions; also Microsoft Stor… | Decision record |
 | D4 | L782 | Item: Extension package format, signing, API reference, extension localisation. A signed registry comes after… | Approved 2026-09-26 (Phases 7–8 review)<br>Decided 2026-10-07 (UI localisation: Simplified Chinese, Traditional Chinese, Japanese, Spanish) |
 | D5 | L783 | Item: Accessibility conformance target (recommend WCAG 2.2 AA, plus the design’s AAA body contrast); Decide b… | Decision record |
-| D6 | L784 | Item: Auto-update mechanism and release cadence; Decide by: Phase 8 start | Approved 2026-09-26 (Phases 7–8 review) |
+| D6 | L784 | Item: Auto-update mechanism and release cadence; Decide by: Phase 8 start | Decision record<br>Approved 2026-09-26 (Phases 7–8 review) |
 | D7 | L785 | Item: Minimum OS versions; Decide by: Decided 2026-09-24: macOS 13+, Windows 10 22H2+ (evergreen WebView2), U… | Signed off 2026-09-24 (found during Phase 0–1 work) |
 | E1 | L240 | EPUB 2 and 3: navigation document first, NCX as fallback; EPUB 3 landmarks, page-list and noteref semantics u… |  |
 | E2 | L241 | Basic fixed layout: pages scaled to fit, spreads per rendition:spread, zoom by pinch and ⌘+; typography contr… |  |
@@ -65,8 +65,8 @@ Look up one rule with its code and e2e checks: `python3 scripts/rule-index.py S9
 | F6 | L152 | ↵ / ⇧↵ in the field; ⌘G / ⇧⌘G (F3 / ⇧F3) anywhere; ↑ ↓ move through results and the page follows |  |
 | F7 | L153 | Esc returns to the original page if you only browsed; after choosing a result you stay and Back returns |  |
 | F8 | L154 | The index is built in a background worker on first search and persisted |  |
-| G1 | L749 | Extension install and permission consent dialog, including the re-prompt when an update asks for more (Phase… | Approved 2026-09-26 (Phases 7–8 review) |
-| G2 | L750 | Preferences sections other than Extensions: General, Reading, Library, Shortcuts, About (Phase 6). | Approved 2026-09-25 (Phases 3–6 review)<br>Approved 2026-10-10 (Reading Lens, items 77–81)<br>Approved 2026-10-26 (sync's screens and timing, items 99–101, 103, 104 and 107) |
+| G1 | L749 | Extension install and permission consent dialog, including the re-prompt when an update asks for more (Phase… | Decision record<br>Approved 2026-09-26 (Phases 7–8 review) |
+| G2 | L750 | Preferences sections other than Extensions: General, Reading, Library, Shortcuts, About (Phase 6). | Decision record<br>Approved 2026-09-25 (Phases 3–6 review)<br>Approved 2026-10-10 (Reading Lens, items 77–81)<br>Approved 2026-10-26 (sync's screens and timing, items 99–101, 103, 104 and 107) |
 | G3 | L751 | Book info sheet: read-only (Q4), with EPUB accessibility metadata (E10) (Phase 6). | Approved 2026-09-25 (Phases 3–6 review) |
 | G4 | L752 | Library states: sort menu open, item menu, remove confirmation or Undo (and whether Remove deletes the copied… | Approved 2026-09-25 (Phases 3–6 review) |
 | G5 | L753 | Navigator, popovers, ⌘K, sheets, library and Preferences in Sepia and Night. S4 now supplies every token, so… | Approved 2026-09-25 (Phases 3–6 review) |
@@ -146,7 +146,7 @@ Look up one rule with its code and e2e checks: `python3 scripts/rule-index.py S9
 | P2 | L256 | Host API v1 is async, uses structured messages, follows semver and is checked against the manifest on every c… | Decision record |
 | P3 | L257 | Permissions and consent. None needed: commands, themes, UI slots and 10 MB private storage. At install: book.… |  |
 | P4 | L258 | Each extension runs in its own sandboxed Worker with no DOM, and is activated lazily and unloaded when idle.… |  |
-| P5 | L259 | Lifecycle: install from file → review permissions → enabled → activated on demand → unloaded when idle → upda… |  |
+| P5 | L259 | Lifecycle: install from file → review permissions → enabled → activated on demand → unloaded when idle → upda… | Decision record |
 | P6 | L260 | Watchdog: 2 s timeout for UI contributions, 10 s for work; CPU and memory budgets; 3 crashes in 10 min → susp… | Approved 2026-09-26 (Phases 7–8 review) |
 | P7 | L261 | Safe mode: hold ⇧ at launch, or “Restart without extensions” in Preferences |  |
 | P8 | L262 | Extensions can’t inject DOM or CSS into the page or chrome, draw over text, add toolbar buttons, bind core sh… |  |
