@@ -68,6 +68,29 @@ describe('E6 library order', () => {
     expect(authorKey(['Herman Melville'])).toBe('melville herman')
     expect(titleKey('The Odyssey')).toBe('odyssey')
   })
+  it('Author: preserves "Last, First" and CJK family-name-first order', () => {
+    expect(authorKey(['Melville, Herman'])).toBe(authorKey(['Herman Melville']))
+    expect(authorKey(['García Márquez, Gabriel'])).toBe('garcia marquez gabriel')
+    expect(authorKey(['村上 春樹'])).toBe('村上 春樹')
+    expect(authorKey(['村上　春樹'])).toBe('村上 春樹')
+    expect(authorKey(['夏目 漱石'])).toBe('夏目 漱石')
+    expect(authorKey(['夏目漱石'])).toBe('夏目漱石')
+    expect(authorKey(['鲁迅'])).toBe('鲁迅')
+
+    const mixed = [
+      book('a', 'Norwegian Wood', ['村上 春樹'], 1),
+      book('b', 'Moby-Dick', ['Melville, Herman'], 2),
+      book('c', 'Billy Budd', ['Herman Melville'], 3),
+      book('d', 'One Hundred Years of Solitude', ['García Márquez, Gabriel'], 4),
+      book('e', 'Kokoro', ['夏目 漱石'], 5),
+      book('f', 'Call to Arms', ['鲁迅'], 6),
+    ]
+    const sorted = sortBooks(mixed, 'author').map((b) => b.id)
+    // García Márquez comes before Melville; Billy Budd ("Herman Melville") and Moby-Dick
+    // ("Melville, Herman") sort together by title under Melville.
+    expect(sorted.indexOf('d')).toBeLessThan(sorted.indexOf('c'))
+    expect(sorted.indexOf('c') + 1).toBe(sorted.indexOf('b'))
+  })
   it('Search: every word starts a word of the title or an author, accents folded', () => {
     expect(matches(shelf[5], 'miserables')).toBe(true)
     expect(matches(shelf[1], 'mel moby')).toBe(true)
