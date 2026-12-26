@@ -21,7 +21,10 @@ pub const CSP: &str = "default-src 'none'; style-src linen-dict: 'unsafe-inline'
 /// DX6: a resource path, normalised, or None when it could leave the dictionary.
 pub fn safe_path(raw: &str) -> Option<String> {
     let decoded = percent_decode(raw.trim());
-    if decoded.contains(':') || decoded.starts_with("//") || decoded.starts_with("\\\\") {
+    if decoded.contains([':', '"', '\'', '<', '>', '&'])
+        || decoded.starts_with("//")
+        || decoded.starts_with("\\\\")
+    {
         return None;
     }
     let path = decoded.replace('\\', "/");
@@ -38,14 +41,23 @@ pub fn safe_path(raw: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(hi), Some(lo)) = (hex_nibble(b[i + 1]), hex_nibble(b[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -65,6 +77,19 @@ fn encode_component(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// Percent-encode each segment of a safe dictionary path so URLs contain only `[A-Za-z0-9._~/%-]`.
+pub fn encode_path(safe: &str) -> String {
+    safe.split('/')
+        .map(encode_component)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// DX6: the address of a resource inside a generation, encoded per path segment.
+pub fn dict_resource_url(generation: &str, safe: &str) -> String {
+    format!("linen-dict://{generation}/{}", encode_path(safe))
 }
 
 /// The address of an entry inside a generation (DX5: `entry://` links open in the peek).
@@ -163,14 +188,40 @@ pub fn sanitise_css(css: &str, prefix: &str) -> String {
         };
         out.push_str(&rest[..i]);
         let after = &rest[i + 4..];
-        let end = after.find(')').unwrap_or(after.len());
-        let inner = after[..end].trim().trim_matches(|c| c == '"' || c == '\'');
-        match safe_path(inner) {
-            Some(p) if !prefix.is_empty() => out.push_str(&format!("url(\"{prefix}{p}\")")),
-            Some(p) => out.push_str(&format!("url(\"{p}\")")),
+        let trimmed = after.trim_start();
+        let (candidate, next_rest) = match trimmed.as_bytes().first().copied() {
+            Some(q @ (b'"' | b'\'')) => {
+                let q = q as char;
+                if let Some(close_q) = trimmed[1..].find(q) {
+                    let inner = &trimmed[1..1 + close_q];
+                    let tail = &trimmed[1 + close_q + 1..];
+                    match tail.find(')') {
+                        Some(close_p) if tail[..close_p].trim().is_empty() => {
+                            (Some(inner), &tail[close_p + 1..])
+                        }
+                        Some(close_p) => (None, &tail[close_p + 1..]),
+                        None => (None, ""),
+                    }
+                } else {
+                    (None, "")
+                }
+            }
+            _ => {
+                let end = after.find(')').unwrap_or(after.len());
+                (
+                    Some(after[..end].trim()),
+                    after.get(end + 1..).unwrap_or(""),
+                )
+            }
+        };
+        match candidate.and_then(safe_path) {
+            Some(p) if !prefix.is_empty() => {
+                out.push_str(&format!("url(\"{prefix}{}\")", encode_path(&p)))
+            }
+            Some(p) => out.push_str(&format!("url(\"{}\")", encode_path(&p))),
             None => out.push_str("none"),
         }
-        rest = after.get(end + 1..).unwrap_or("");
+        rest = next_rest;
     }
     // Quoted remote URLs outside url() (image-set, src lists) and old script hooks.
     let mut cleaned = String::with_capacity(out.len());
@@ -236,7 +287,7 @@ fn stylesheet_links(html: &str) -> Vec<String> {
                     None => v.split(char::is_whitespace).next().unwrap_or(""),
                 };
                 if let Some(p) = safe_path(value) {
-                    if !out.contains(&p) {
+                    if p.to_ascii_lowercase().ends_with(".css") && !out.contains(&p) {
                         out.push(p);
                     }
                 }
@@ -322,7 +373,7 @@ pub fn sanitise_html(raw: &str, generation: &str, audio_label: &str) -> String {
                     None
                 }
             }
-            (_, "src") => safe_path(value).map(|p| Cow::Owned(format!("{prefix}{p}"))),
+            (_, "src") => safe_path(value).map(|p| Cow::Owned(dict_resource_url(&generation, &p))),
             (_, "href") => None,
             _ => Some(Cow::Borrowed(value)),
         },
@@ -348,7 +399,12 @@ pub fn entry_document(
     }
     let links: String = sheets
         .iter()
-        .map(|s| format!("<link rel=\"stylesheet\" href=\"linen-dict://{generation}/{s}\">"))
+        .map(|s| {
+            format!(
+                "<link rel=\"stylesheet\" href=\"{}\">",
+                dict_resource_url(generation, s)
+            )
+        })
         .collect();
     let body: Vec<String> = entries
         .iter()
@@ -528,5 +584,112 @@ mod tests {
         assert!(doc.contains("default-src 'none'"));
         assert!(doc.contains("for “as”"));
         assert!(doc.contains("class=\"hw\""));
+    }
+
+    #[test]
+    fn stylesheet_links_reject_html_breakout_and_non_css() {
+        let pct_breakout = r#"<link rel="stylesheet" href="a.css%22%3E%3Ca%20href=%22https&colon;&sol;&sol;evil.com%22%3EClick%3C/a%3E"><p>hi</p>"#;
+        let doc = entry_document(&[("a".into(), pct_breakout.into())], G, "", None);
+        assert!(!doc.contains("<a"), "injected anchor survived: {doc}");
+        assert!(!doc.contains("evil.com"), "injected URL survived: {doc}");
+        assert_eq!(
+            doc.matches("<link ").count(),
+            1,
+            "only _card.css expected: {doc}"
+        );
+
+        let raw_breakout =
+            r#"<link rel="stylesheet" href='a.css"><style>body{display:none}</style>'><p>hi</p>"#;
+        let doc = entry_document(&[("a".into(), raw_breakout.into())], G, "", None);
+        assert!(!doc.contains("<style"), "injected style survived: {doc}");
+        assert!(
+            !doc.contains("display:none"),
+            "injected CSS survived: {doc}"
+        );
+        assert_eq!(
+            doc.matches("<link ").count(),
+            1,
+            "only _card.css expected: {doc}"
+        );
+
+        let non_css = r#"<link rel="stylesheet" href="icon.svg"><p>hi</p>"#;
+        let doc = entry_document(&[("a".into(), non_css.into())], G, "", None);
+        assert!(
+            !doc.contains("icon.svg"),
+            "non-css stylesheet emitted: {doc}"
+        );
+
+        let upper_css = r#"<link rel="stylesheet" href="Theme.CSS"><p>hi</p>"#;
+        let doc = entry_document(&[("a".into(), upper_css.into())], G, "", None);
+        assert!(
+            doc.contains(&format!("href=\"linen-dict://{G}/Theme.CSS\"")),
+            "uppercase .CSS should still link: {doc}"
+        );
+    }
+
+    #[test]
+    fn css_url_quote_breakout_is_neutralized() {
+        let out = sanitise_css(
+            r#"a { background: url('a.png"); background: red; x("'); }"#,
+            "linen-dict://g/",
+        );
+        assert!(out.contains("none"), "expected none: {out}");
+        assert!(!out.contains("background: red"), "breakout survived: {out}");
+        assert!(!out.contains("a.png"), "malicious url survived: {out}");
+    }
+
+    #[test]
+    fn paths_with_backslashes_spaces_and_cjk_round_trip() {
+        let prefix = format!("linen-dict://{G}/");
+        for (raw, expected_safe, expected_encoded) in [
+            (r"\img\a.png", "img/a.png", "img/a.png"),
+            (
+                "styles/My Dict.css",
+                "styles/My Dict.css",
+                "styles/My%20Dict.css",
+            ),
+            (
+                "样式/辞典 样式.css",
+                "样式/辞典 样式.css",
+                "%E6%A0%B7%E5%BC%8F/%E8%BE%9E%E5%85%B8%20%E6%A0%B7%E5%BC%8F.css",
+            ),
+        ] {
+            let safe = safe_path(raw).unwrap_or_else(|| panic!("rejected valid path {raw}"));
+            assert_eq!(safe, expected_safe);
+            assert_eq!(
+                safe_path(&format!("/{expected_encoded}")).as_deref(),
+                Some(expected_safe),
+                "serve.rs round-trip failed for {raw}"
+            );
+            if expected_safe.ends_with(".css") {
+                let html = format!(r#"<link rel="stylesheet" href="{raw}"><p>ok</p>"#);
+                let doc = entry_document(&[("w".into(), html)], G, "", None);
+                assert!(
+                    doc.contains(&format!("href=\"{prefix}{expected_encoded}\"")),
+                    "encoded link missing for {raw}: {doc}"
+                );
+            }
+            let img = sanitise_html(&format!(r#"<img src="{raw}">"#), G, "");
+            assert!(
+                img.contains(&format!("src=\"{prefix}{expected_encoded}\"")),
+                "encoded img src missing for {raw}: {img}"
+            );
+            assert_eq!(
+                dict_resource_url(G, &safe),
+                format!("{prefix}{expected_encoded}")
+            );
+            let css_raw = raw.replace('\\', "\\\\");
+            let css = sanitise_css(&format!("a{{b:url(\"{css_raw}\")}}"), &prefix);
+            assert!(
+                css.contains(&format!("url(\"{prefix}{expected_encoded}\")")),
+                "encoded css url missing for {raw}: {css}"
+            );
+        }
+    }
+
+    #[test]
+    fn percent_decode_handles_multibyte_utf8_after_percent_without_panicking() {
+        assert_eq!(safe_path("%aé.png").as_deref(), Some("%aé.png"));
+        assert_eq!(safe_path("%éa.png").as_deref(), Some("%éa.png"));
     }
 }
