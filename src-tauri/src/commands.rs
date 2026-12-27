@@ -363,12 +363,175 @@ pub fn parse_book_path(path: &str) -> Option<(String, String)> {
     Some((percent_decode(id)?, entry))
 }
 
-/// Serve one request on BOOK_SCHEME.
+/// Parsed HTTP `Range` header for a single byte range (RFC 9110 §14.1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRange {
+    /// Inclusive `[start, end]` byte indices, guaranteed `start <= end < total`.
+    Single(usize, usize),
+    /// Out-of-bounds or malformed `bytes=` range (HTTP 416).
+    Unsatisfiable,
+    /// Unrecognized range unit or multi-range (RFC 9110 §14.2: ignore and serve HTTP 200).
+    Ignore,
+}
+
+fn parse_ascii_digits(s: &str) -> Option<usize> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Any syntactically valid integer above usize::MAX saturates so start >= total
+    // rejects it while open-ended end/suffix clamps cleanly to the resource length.
+    Some(s.parse::<usize>().unwrap_or(usize::MAX))
+}
+
+fn is_valid_range_spec(spec: &str) -> bool {
+    let Some((start, end)) = spec.split_once('-') else {
+        return false;
+    };
+    match (start.is_empty(), end.is_empty()) {
+        (true, true) => false,
+        (true, false) => parse_ascii_digits(end).is_some(),
+        (false, true) => parse_ascii_digits(start).is_some(),
+        (false, false) => parse_ascii_digits(start).is_some() && parse_ascii_digits(end).is_some(),
+    }
+}
+
+/// Parse an HTTP `Range` header for a resource of `total` bytes (RFC 9110 §14.1.2).
+pub fn parse_byte_range(header: &str, total: usize) -> ByteRange {
+    let trimmed = header.trim();
+    let Some((unit, spec)) = trimmed.split_once('=') else {
+        return ByteRange::Unsatisfiable;
+    };
+    if unit.is_empty() || !unit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return ByteRange::Unsatisfiable;
+    }
+    if !unit.eq_ignore_ascii_case("bytes") {
+        // RFC 9110 §14.2: origin servers must ignore unrecognized range units.
+        return ByteRange::Ignore;
+    }
+    if spec.contains(',') {
+        // Multi-range (`multipart/byteranges`) is not emitted; ignore syntactically
+        // valid multi-range headers (RFC 9110 §14.2) and reject malformed ones.
+        return if spec.split(',').all(|part| is_valid_range_spec(part.trim())) {
+            ByteRange::Ignore
+        } else {
+            ByteRange::Unsatisfiable
+        };
+    }
+    let Some((start_str, end_str)) = spec.split_once('-') else {
+        return ByteRange::Unsatisfiable;
+    };
+    if start_str.is_empty() {
+        let Some(suffix) = parse_ascii_digits(end_str) else {
+            return ByteRange::Unsatisfiable;
+        };
+        if suffix == 0 || total == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        return ByteRange::Single(total.saturating_sub(suffix), total - 1);
+    }
+    let Some(start) = parse_ascii_digits(start_str) else {
+        return ByteRange::Unsatisfiable;
+    };
+    if end_str.is_empty() {
+        if total == 0 || start >= total {
+            return ByteRange::Unsatisfiable;
+        }
+        return ByteRange::Single(start, total - 1);
+    }
+    let Some(end) = parse_ascii_digits(end_str) else {
+        return ByteRange::Unsatisfiable;
+    };
+    if total == 0 || start > end || start >= total {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Single(start, end.min(total - 1))
+}
+
+fn decoded_entry_index<R: std::io::Read + std::io::Seek>(
+    archive: &zip::ZipArchive<R>,
+    name: &str,
+) -> Option<usize> {
+    if let Some(index) = archive.index_for_name_raw(name.as_bytes()) {
+        return Some(index);
+    }
+    if name.is_ascii() {
+        return None;
+    }
+    crate::epub::DecodedNames::new(archive).index(archive, name)
+}
+
+/// Read an inclusive `[start, end]` byte slice from one archive entry without
+/// buffering the entire entry in memory (§6.4 memory, EPUB 3 media playback).
+fn read_entry_slice<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    index: usize,
+    start: usize,
+    end: usize,
+) -> CmdResult<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let failed = |e: String| CommandError::Failed { message: e };
+    let len = end - start + 1;
+    let is_stored = {
+        let raw = archive
+            .by_index_raw(index)
+            .map_err(|e| failed(e.to_string()))?;
+        raw.compression() == zip::CompressionMethod::Stored && raw.compressed_size() == raw.size()
+    };
+    let mut buf = vec![0u8; len];
+    if is_stored {
+        let mut entry = archive
+            .by_index_seek(index)
+            .map_err(|e| failed(e.to_string()))?;
+        entry
+            .seek(SeekFrom::Start(start as u64))
+            .map_err(|e| failed(e.to_string()))?;
+        entry
+            .read_exact(&mut buf)
+            .map_err(|e| failed(e.to_string()))?;
+    } else {
+        let mut entry = archive.by_index(index).map_err(|e| failed(e.to_string()))?;
+        if start > 0 {
+            let skipped =
+                std::io::copy(&mut entry.by_ref().take(start as u64), &mut std::io::sink())
+                    .map_err(|e| failed(e.to_string()))?;
+            if skipped != start as u64 {
+                return Err(failed("unexpected EOF seeking entry".into()));
+            }
+        }
+        entry
+            .read_exact(&mut buf)
+            .map_err(|e| failed(e.to_string()))?;
+    }
+    Ok(buf)
+}
+
+/// Serve one HTTP request on BOOK_SCHEME, honoring HTTP Range only on GET
+/// (RFC 9110 §14.2: HEAD ignores Range and strips the response body).
+pub fn serve_book_media_request(
+    state: &AppState,
+    method: &tauri::http::Method,
+    path: &str,
+    range: Option<&str>,
+) -> tauri::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let is_head = *method == tauri::http::Method::HEAD;
+    let effective_range = if is_head { None } else { range };
+    let response = serve_book_media(state, path, effective_range);
+    if is_head {
+        let (parts, _) = response.into_parts();
+        tauri::http::Response::from_parts(parts, std::borrow::Cow::Borrowed(&[][..]))
+    } else {
+        response
+    }
+}
+
+/// Serve one request on BOOK_SCHEME (§6.4 memory, EPUB 3 media playback).
 pub fn serve_book_media(
     state: &AppState,
     path: &str,
+    range: Option<&str>,
 ) -> tauri::http::Response<std::borrow::Cow<'static, [u8]>> {
     use tauri::http::{Response, StatusCode};
+    const MEDIA_CSP: &str = "sandbox; default-src 'none'";
     let reply = |status: StatusCode| {
         Response::builder()
             .status(status)
@@ -385,19 +548,69 @@ pub fn serve_book_media(
     let Some(mime) = media_type(&entry) else {
         return reply(StatusCode::FORBIDDEN);
     };
-    let mut open = state.open_book.lock().unwrap();
+    // Lock ordering: only `open_book` is locked here; never acquire `store` while holding it.
+    let Ok(mut open) = state.open_book.lock() else {
+        return reply(StatusCode::INTERNAL_SERVER_ERROR);
+    };
     let Some((open_id, archive)) = open.as_mut() else {
         return reply(StatusCode::NOT_FOUND);
     };
     if *open_id != book_id {
         return reply(StatusCode::NOT_FOUND);
     }
+    let Some(index) = decoded_entry_index(archive, &entry) else {
+        return reply(StatusCode::NOT_FOUND);
+    };
+    let size = match archive.by_index_raw(index) {
+        Ok(raw) => raw.size(),
+        Err(_) => return reply(StatusCode::NOT_FOUND),
+    };
+    if size > MAX_ENTRY_BYTES {
+        return reply(StatusCode::NOT_FOUND);
+    }
+    let Ok(total) = usize::try_from(size) else {
+        return reply(StatusCode::NOT_FOUND);
+    };
+
+    if let Some(header) = range {
+        match parse_byte_range(header, total) {
+            ByteRange::Single(start, end) => {
+                return match read_entry_slice(archive, index, start, end) {
+                    Ok(bytes) => Response::builder()
+                        .status(StatusCode::PARTIAL_CONTENT)
+                        .header("Content-Type", mime)
+                        .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                        .header("Content-Length", bytes.len().to_string())
+                        .header("Accept-Ranges", "bytes")
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header("Content-Security-Policy", MEDIA_CSP)
+                        .body(std::borrow::Cow::Owned(bytes))
+                        .unwrap(),
+                    Err(_) => reply(StatusCode::NOT_FOUND),
+                };
+            }
+            ByteRange::Unsatisfiable => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header("Content-Range", format!("bytes */{total}"))
+                    .header("Accept-Ranges", "bytes")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Content-Security-Policy", MEDIA_CSP)
+                    .body(std::borrow::Cow::Borrowed(&[][..]))
+                    .unwrap();
+            }
+            ByteRange::Ignore => {}
+        }
+    }
+
     match read_entry(archive, &entry, MAX_ENTRY_BYTES) {
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", mime)
+            .header("Content-Length", bytes.len().to_string())
+            .header("Accept-Ranges", "bytes")
             .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", "sandbox; default-src 'none'")
+            .header("Content-Security-Policy", MEDIA_CSP)
             .body(std::borrow::Cow::Owned(bytes))
             .unwrap(),
         Err(_) => reply(StatusCode::NOT_FOUND),
@@ -416,10 +629,10 @@ fn serve_cover(
             .body(std::borrow::Cow::Borrowed(&[][..]))
             .unwrap()
     };
-    let path: Option<String> = state
-        .store
-        .lock()
-        .unwrap()
+    let Ok(store) = state.store.lock() else {
+        return reply(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let path: Option<String> = store
         .conn()
         .query_row(
             "SELECT cover_path FROM books WHERE id = ?1",
@@ -428,6 +641,7 @@ fn serve_cover(
         )
         .ok()
         .flatten();
+    drop(store);
     let Some(file) = path.and_then(|p| state.library.cover_file(&p)) else {
         return reply(StatusCode::NOT_FOUND);
     };
@@ -447,6 +661,7 @@ fn serve_cover(
         Ok(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", mime)
+            .header("Content-Length", bytes.len().to_string())
             .header("X-Content-Type-Options", "nosniff")
             .header(
                 "Content-Security-Policy",
@@ -1250,9 +1465,14 @@ mod quit_tests {
 
 #[cfg(test)]
 mod book_scheme_tests {
-    use super::{entry_limit, media_type, parse_book_path, read_entry, MAX_ENTRY_BYTES};
+    use super::{
+        entry_limit, media_type, parse_book_path, parse_byte_range, read_entry, serve_book_media,
+        serve_book_media_request, AppState, ByteRange, MAX_ENTRY_BYTES,
+    };
     use crate::epub::MAX_TEXT_ENTRY_BYTES;
     use std::io::{Cursor, Write};
+    use std::sync::Mutex;
+    use tauri::http::StatusCode;
 
     #[test]
     fn serves_only_media_types() {
@@ -1385,5 +1605,234 @@ mod book_scheme_tests {
             store.setting("textCapChecked:16m").unwrap().as_deref(),
             Some("1")
         );
+    }
+
+    fn media_test_state(
+        entries: &[(&str, &[u8], zip::CompressionMethod)],
+    ) -> (tempfile::TempDir, AppState) {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = crate::import::Library::new(tmp.path()).unwrap();
+        let store = crate::store::Store::open(&tmp.path().join("linen.db")).unwrap();
+        let epub_path = lib.books_dir.join("media-test.epub");
+        {
+            let file = std::fs::File::create(&epub_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            for (name, data, method) in entries {
+                let opts = zip::write::SimpleFileOptions::default().compression_method(*method);
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let archive = zip::ZipArchive::new(std::fs::File::open(&epub_path).unwrap()).unwrap();
+        let state = AppState {
+            store: Mutex::new(store),
+            library: lib,
+            open_book: Mutex::new(Some(("book-1".into(), archive))),
+        };
+        (tmp, state)
+    }
+
+    #[test]
+    fn parse_byte_range_handles_rfc_9110_cases() {
+        assert_eq!(parse_byte_range("bytes=0-9", 100), ByteRange::Single(0, 9));
+        assert_eq!(
+            parse_byte_range("bytes=10-", 100),
+            ByteRange::Single(10, 99)
+        );
+        assert_eq!(parse_byte_range("bytes=-5", 100), ByteRange::Single(95, 99));
+        assert_eq!(
+            parse_byte_range("bytes=-500", 100),
+            ByteRange::Single(0, 99)
+        );
+        assert_eq!(
+            parse_byte_range("bytes=5-99999", 100),
+            ByteRange::Single(5, 99)
+        );
+        assert_eq!(parse_byte_range("bytes=0-0", 1), ByteRange::Single(0, 0));
+
+        // Out-of-bounds and malformed `bytes=` specs return Unsatisfiable (416).
+        for bad in [
+            "bytes=100-",
+            "bytes=9999-",
+            "bytes=10-5",
+            "bytes=-0",
+            "bytes=abc",
+            "bytes=-",
+            "bytes=+0-5",
+            "bytes=0-5foo",
+            "bytes=0-1, bad",
+            "garbage",
+        ] {
+            assert_eq!(
+                parse_byte_range(bad, 100),
+                ByteRange::Unsatisfiable,
+                "{bad}"
+            );
+        }
+        // Empty resource cannot satisfy any byte range.
+        for empty_case in ["bytes=0-0", "bytes=0-", "bytes=-5"] {
+            assert_eq!(
+                parse_byte_range(empty_case, 0),
+                ByteRange::Unsatisfiable,
+                "{empty_case}"
+            );
+        }
+
+        // Unrecognized range unit or valid multi-range is ignored (200 OK per RFC 9110 §14.2).
+        assert_eq!(parse_byte_range("items=0-5", 100), ByteRange::Ignore);
+        assert_eq!(parse_byte_range("bytes=0-1, 2-3", 100), ByteRange::Ignore);
+    }
+
+    #[test]
+    fn serve_book_media_full_and_partial_ranges() {
+        let payload: Vec<u8> = (0..100u8).collect();
+        let (_tmp, state) = media_test_state(&[
+            ("OEBPS/audio.mp3", &payload, zip::CompressionMethod::Stored),
+            ("OEBPS/clip.mp4", &payload, zip::CompressionMethod::Deflated),
+            ("OEBPS/empty.mp3", &[], zip::CompressionMethod::Stored),
+        ]);
+
+        for path in ["/book-1/OEBPS/audio.mp3", "/book-1/OEBPS/clip.mp4"] {
+            // Full response without Range header emits Accept-Ranges and Content-Length.
+            let full = serve_book_media(&state, path, None);
+            assert_eq!(full.status(), StatusCode::OK, "{path}");
+            assert_eq!(full.headers()["Accept-Ranges"], "bytes");
+            assert_eq!(full.headers()["Content-Length"], "100");
+            assert_eq!(full.body().as_ref(), payload.as_slice());
+
+            // Single range: bytes=0-9
+            let single = serve_book_media(&state, path, Some("bytes=0-9"));
+            assert_eq!(single.status(), StatusCode::PARTIAL_CONTENT, "{path}");
+            assert_eq!(single.headers()["Accept-Ranges"], "bytes");
+            assert_eq!(single.headers()["Content-Range"], "bytes 0-9/100");
+            assert_eq!(single.headers()["Content-Length"], "10");
+            assert_eq!(single.body().as_ref(), &payload[0..10]);
+
+            // Open-ended range: bytes=10-
+            let open = serve_book_media(&state, path, Some("bytes=10-"));
+            assert_eq!(open.status(), StatusCode::PARTIAL_CONTENT, "{path}");
+            assert_eq!(open.headers()["Content-Range"], "bytes 10-99/100");
+            assert_eq!(open.headers()["Content-Length"], "90");
+            assert_eq!(open.body().as_ref(), &payload[10..100]);
+
+            // Suffix range: bytes=-5
+            let suffix = serve_book_media(&state, path, Some("bytes=-5"));
+            assert_eq!(suffix.status(), StatusCode::PARTIAL_CONTENT, "{path}");
+            assert_eq!(suffix.headers()["Content-Range"], "bytes 95-99/100");
+            assert_eq!(suffix.headers()["Content-Length"], "5");
+            assert_eq!(suffix.body().as_ref(), &payload[95..100]);
+
+            // Suffix larger than total clamps to full body.
+            let big_suffix = serve_book_media(&state, path, Some("bytes=-9999"));
+            assert_eq!(big_suffix.status(), StatusCode::PARTIAL_CONTENT, "{path}");
+            assert_eq!(big_suffix.headers()["Content-Range"], "bytes 0-99/100");
+            assert_eq!(big_suffix.headers()["Content-Length"], "100");
+            assert_eq!(big_suffix.body().as_ref(), payload.as_slice());
+
+            // End clamped past total: bytes=5-99999
+            let clamped = serve_book_media(&state, path, Some("bytes=5-99999"));
+            assert_eq!(clamped.status(), StatusCode::PARTIAL_CONTENT, "{path}");
+            assert_eq!(clamped.headers()["Content-Range"], "bytes 5-99/100");
+            assert_eq!(clamped.headers()["Content-Length"], "95");
+            assert_eq!(clamped.body().as_ref(), &payload[5..100]);
+
+            // Invalid / out-of-bounds ranges return 416 with Content-Range: bytes */{total}.
+            for bad in ["bytes=9999-", "bytes=10-5", "bytes=-0", "bytes=abc"] {
+                let resp = serve_book_media(&state, path, Some(bad));
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    "{path} {bad}"
+                );
+                assert_eq!(resp.headers()["Content-Range"], "bytes */100");
+                assert_eq!(resp.headers()["Accept-Ranges"], "bytes");
+                assert!(resp.body().is_empty());
+            }
+
+            // Unknown unit and multi-range fall back to 200 full body per RFC 9110 §14.2.
+            for ignored in ["items=0-5", "bytes=0-1, 2-3"] {
+                let resp = serve_book_media(&state, path, Some(ignored));
+                assert_eq!(resp.status(), StatusCode::OK, "{path} {ignored}");
+                assert_eq!(resp.headers()["Accept-Ranges"], "bytes");
+                assert_eq!(resp.headers()["Content-Length"], "100");
+                assert_eq!(resp.body().as_ref(), payload.as_slice());
+            }
+        }
+
+        // Empty resource returns 416 with Content-Range: bytes */0 on any byte range.
+        let empty_range = serve_book_media(&state, "/book-1/OEBPS/empty.mp3", Some("bytes=0-0"));
+        assert_eq!(empty_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(empty_range.headers()["Content-Range"], "bytes */0");
+        assert_eq!(empty_range.headers()["Accept-Ranges"], "bytes");
+
+        // RFC 9110 §14.2: HEAD ignores Range (both in-bounds and out-of-bounds) and strips body.
+        for hdr in [None, Some("bytes=0-9"), Some("bytes=99999-")] {
+            let head = serve_book_media_request(
+                &state,
+                &tauri::http::Method::HEAD,
+                "/book-1/OEBPS/audio.mp3",
+                hdr,
+            );
+            assert_eq!(head.status(), StatusCode::OK, "HEAD {hdr:?}");
+            assert_eq!(head.headers()["Accept-Ranges"], "bytes");
+            assert_eq!(head.headers()["Content-Length"], "100");
+            assert!(head.headers().get("Content-Range").is_none());
+            assert!(head.body().is_empty());
+        }
+    }
+
+    #[test]
+    fn serve_book_media_returns_500_on_poisoned_mutexes() {
+        let (_tmp, state) =
+            media_test_state(&[("OEBPS/a.mp3", b"0123456789", zip::CompressionMethod::Stored)]);
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state.open_book.lock().unwrap();
+            panic!("poison open_book");
+        }));
+        let media_resp = serve_book_media(&state, "/book-1/OEBPS/a.mp3", Some("bytes=0-3"));
+        assert_eq!(media_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state.store.lock().unwrap();
+            panic!("poison store");
+        }));
+        let cover_resp = serve_book_media(&state, "/_cover/book-1", None);
+        assert_eq!(cover_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn serve_book_media_handles_50_concurrent_spawn_blocking_requests() {
+        let total = 2 * 1024 * 1024;
+        let payload: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let (_tmp, state) =
+            media_test_state(&[("OEBPS/track.mp3", &payload, zip::CompressionMethod::Stored)]);
+        let state = std::sync::Arc::new(state);
+        let payload = std::sync::Arc::new(payload);
+
+        tauri::async_runtime::block_on(async {
+            let mut handles = Vec::with_capacity(50);
+            for i in 0..50usize {
+                let state = state.clone();
+                let payload = payload.clone();
+                let start = (i * 40_000) % (total - 1024);
+                let end = start + 1023;
+                handles.push(tauri::async_runtime::spawn_blocking(move || {
+                    let header = format!("bytes={start}-{end}");
+                    let resp = serve_book_media(&state, "/book-1/OEBPS/track.mp3", Some(&header));
+                    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+                    assert_eq!(
+                        resp.headers()["Content-Range"],
+                        format!("bytes {start}-{end}/{total}")
+                    );
+                    assert_eq!(resp.headers()["Content-Length"], "1024");
+                    assert_eq!(resp.body().as_ref(), &payload[start..=end]);
+                }));
+            }
+            for h in handles {
+                h.await.unwrap();
+            }
+        });
     }
 }
