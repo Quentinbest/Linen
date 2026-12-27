@@ -19,13 +19,23 @@ function item(a) {
 
 function markdown(collection) {
   const out = [`# ${collection.label}`, '', `${collection.total} highlights`, '']
-  let chapter = null
+  const placed = []
+  const unplaced = []
   for (const a of collection.first.items) {
+    if (a['linen:anchorStatus'] === 'unplaced') unplaced.push(a)
+    else placed.push(a)
+  }
+  let chapter = null
+  for (const a of placed) {
     if (a['linen:chapter'] !== chapter) {
       chapter = a['linen:chapter']
       if (chapter) out.push(`## ${chapter}`, '')
     }
     out.push(item(a))
+  }
+  if (unplaced.length) {
+    out.push('## Unplaced', '')
+    for (const a of unplaced) out.push(item(a))
   }
   return (
     out

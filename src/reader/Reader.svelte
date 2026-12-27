@@ -58,6 +58,7 @@
   import SelectionBar from './SelectionBar.svelte'
   import NoteCard from './NoteCard.svelte'
   import NotesPanel from './NotesPanel.svelte'
+  import { buildAnnotationCollection } from './annotationCollection'
   import { Annotations, COLORS, UndoStack } from './annotations.svelte'
   import type { Annotation, HighlightColor } from '../lib/annotations/model'
   import { popUpMenu, type MenuEntry } from '../app/nativeMenu'
@@ -889,22 +890,14 @@
       if (!engine) throw new Error('no book is open')
       return engine.chapterText(chapter)
     },
-    annotations: () => {
-      const source = book.package_identifier ?? `urn:linen:book:${book.id}`
-      const items = [...annotations.placed]
-        .sort((a, b) => cfiOrder(a.cfi, b.cfi))
-        .map((a) => ({
-          ...toW3C(a, source),
-          'linen:chapter': chapterLabelFor(engine?.cfiIndex(a.cfi) ?? -1),
-        }))
-      return {
-        '@context': 'http://www.w3.org/ns/anno.jsonld',
-        type: 'AnnotationCollection',
-        label: book.title,
-        total: items.length,
-        first: { type: 'AnnotationPage', items },
-      }
-    },
+    annotations: () =>
+      buildAnnotationCollection({
+        title: book.title,
+        source: book.package_identifier ?? `urn:linen:book:${book.id}`,
+        items: annotations.items,
+        order: cfiOrder,
+        chapterOf: (a) => chapterLabelFor(engine?.cfiIndex(a.cfi) ?? -1),
+      }),
   }
   // Read-only annotation events (P§18): created, changed, deleted.
   let seenAnnotations: Map<string, number> | null = null

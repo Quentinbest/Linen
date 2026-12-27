@@ -36,7 +36,14 @@ import { extractText, offsetAt, rangeFor, type ExtractedText } from '../lib/sear
 import { MIN_SIDE_MARGIN, type Layout } from './layout'
 import type { EntryLoader } from './loader'
 import { PARAGRAPH_SPACING_CSS } from './styles'
-import { locate, quoteAt, type Placement, type TextQuote } from '../lib/annotations/anchor'
+import {
+  locateQuote,
+  placeAcrossChapters,
+  quoteAt,
+  type ChapterPlaceResult,
+  type Placement,
+  type TextQuote,
+} from '../lib/annotations/anchor'
 
 /** Reading order of two CFIs (A8): negative, zero or positive. */
 export function cfiOrder(a: string, b: string): number {
@@ -909,9 +916,15 @@ export class ReaderEngine {
       }
       return c
     }
-    const place = async (index: number, quote: TextQuote, oldCfi: string | null) => {
+    const place = async (
+      index: number,
+      quote: TextQuote,
+      oldCfi: string | null,
+    ): Promise<
+      ChapterPlaceResult<{ index: number; cfi: string; quote: TextQuote; how: Placement['how'] }>
+    > => {
       const c = await chapter(index)
-      if (!c) return null
+      if (!c) return { kind: 'missing' }
       let hint: number | undefined
       if (oldCfi)
         try {
@@ -920,32 +933,36 @@ export class ReaderEngine {
         } catch {
           hint = undefined
         }
-      const p = locate(c.x.text, quote, hint)
-      const range = p && rangeFor(c.x, p.start, p.end)
-      return p && range
-        ? {
-            index,
-            cfi: view.getCFI(index, range),
-            quote: quoteAt(c.x.text, p.start, p.end),
-            how: p.how,
-          }
-        : null
+      const p = locateQuote(c.x.text, quote, hint)
+      switch (p.kind) {
+        case 'ambiguous':
+          return { kind: 'ambiguous' }
+        case 'missing':
+          return { kind: 'missing' }
+        case 'placed': {
+          const range = rangeFor(c.x, p.start, p.end)
+          return range
+            ? {
+                kind: 'placed',
+                value: {
+                  index,
+                  cfi: view.getCFI(index, range),
+                  quote: quoteAt(c.x.text, p.start, p.end),
+                  how: p.how,
+                },
+              }
+            : { kind: 'missing' }
+        }
+      }
     }
     const out = []
     for (const { quote, cfi } of items) {
       const first = this.cfiIndex(cfi)
-      let found = first === null ? null : await place(first, quote, cfi)
-      if (!found) {
-        const elsewhere = []
-        for (let i = 0; i < sections.length && elsewhere.length < 2; i++)
-          if (i !== first) {
-            const p = await place(i, quote, null)
-            if (p) elsewhere.push(p)
-          }
-        // The same passage in two chapters: do not guess.
-        found = elsewhere.length === 1 ? elsewhere[0] : null
-      }
-      out.push(found)
+      out.push(
+        await placeAcrossChapters(first, sections.length, (i, isFirst) =>
+          place(i, quote, isFirst ? cfi : null),
+        ),
+      )
     }
     return out
   }

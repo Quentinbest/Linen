@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Annotations, UndoStack } from './annotations.svelte'
-import type { AnnotationRow } from '../lib/annotations/model'
+import { buildAnnotationCollection } from './annotationCollection'
+import type { Annotation, AnnotationRow } from '../lib/annotations/model'
 import { WriteQueue } from '../app/writes'
 import { MessageQueue } from '../lib/reader/messages'
 
@@ -192,5 +193,82 @@ describe('B3 re-anchoring', () => {
     expect(store.placed.map((a) => a.id)).toEqual(['a', 'c'])
     expect(store.unplaced.map((a) => a.id)).toEqual(['b'])
     expect(store.stale).toEqual([])
+  })
+})
+
+describe('A8, A9 annotation collection for extensions and export', () => {
+  const make = (over: Partial<Annotation> & { id: string }): Annotation => ({
+    bookId: 'b1',
+    anchoredContentHash: 'h2',
+    color: 'yellow',
+    cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:5)',
+    quote: { exact: over.id, prefix: '', suffix: '' },
+    note: null,
+    createdAt: 1_758_700_000_000,
+    updatedAt: 1_758_700_000_000,
+    status: 'anchored',
+    ...over,
+  })
+
+  it('includes unplaced annotations after placed ones with linen:anchorStatus preserved', () => {
+    const lookedUp: string[] = []
+    const items: Annotation[] = [
+      make({
+        id: 'p2',
+        cfi: 'epubcfi(/6/6!/4/2,/1:0,/1:5)',
+        status: 'anchored',
+        createdAt: 200,
+      }),
+      make({
+        id: 'u2',
+        cfi: 'epubcfi(/6/4!/4/9,/1:0,/1:5)',
+        status: 'unplaced',
+        createdAt: 400,
+        note: 'keep this note',
+      }),
+      make({
+        id: 'p1',
+        cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:5)',
+        status: 'reanchor',
+        createdAt: 100,
+      }),
+      make({
+        id: 'u1',
+        cfi: 'epubcfi(/6/8!/4/2,/1:0,/1:5)',
+        status: 'unplaced',
+        createdAt: 300,
+      }),
+    ]
+    const col = buildAnnotationCollection({
+      title: 'Moby Dick',
+      source: 'urn:uuid:book',
+      items,
+      order: (a, b) => a.localeCompare(b),
+      chapterOf: (a) => {
+        lookedUp.push(a.id)
+        return a.cfi.includes('/6/4!') ? 'I: Loomings' : 'II: The Carpetbag'
+      },
+    })
+    expect(col.total).toBe(4)
+    expect(col.first.items.map((x) => x.id)).toEqual([
+      'urn:uuid:p1',
+      'urn:uuid:p2',
+      'urn:uuid:u1',
+      'urn:uuid:u2',
+    ])
+    expect(col.first.items.map((x) => x['linen:anchorStatus'])).toEqual([
+      'reanchor',
+      'anchored',
+      'unplaced',
+      'unplaced',
+    ])
+    expect(col.first.items.map((x) => x['linen:chapter'])).toEqual([
+      'I: Loomings',
+      'II: The Carpetbag',
+      '',
+      '',
+    ])
+    // Unplaced items never resolve their stale CFI to a chapter label.
+    expect(lookedUp).toEqual(['p1', 'p2'])
   })
 })
