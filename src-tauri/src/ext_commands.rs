@@ -71,6 +71,7 @@ pub fn extension_install(
     granted: Vec<String>,
 ) -> CmdResult<Manifest> {
     let mut store = state.store.lock().unwrap();
+    state.ensure_not_restoring()?;
     Ok(registry::install(
         &mut store,
         &state.library.extensions_dir,

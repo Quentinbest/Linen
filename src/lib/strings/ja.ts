@@ -99,7 +99,7 @@ export const ja: Messages = {
     backupFailed: (reason: string) => `バックアップに失敗しました · ${reason}`,
     restoreConfirmTitle: 'バックアップからライブラリを復元しますか？',
     restoreConfirmBody:
-      '現在のライブラリは同じ場所にある .before-restore フォルダへ移動され、復元されたライブラリを開くために Linen が再起動します。',
+      '現在のライブラリは同じ場所にある .before-restore フォルダへ移動され、復元されたライブラリを開くために Linen が再起動します。開いているウインドウの未保存の編集は保存されません。',
     restoreConfirm: '復元して再起動',
     restoreCancel: 'キャンセル',
     restoreDone: (path: string) => `復元しました。以前のライブラリは ${path} にあります。再起動中…`,

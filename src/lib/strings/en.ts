@@ -106,7 +106,7 @@ export const en = {
     backupFailed: (reason: string) => `Backup failed · ${reason}`,
     restoreConfirmTitle: 'Restore library from backup?',
     restoreConfirmBody:
-      'Your current library will be moved to a .before-restore folder next to it, and Linen will restart to open the restored library.',
+      'Your current library will be moved to a .before-restore folder next to it, and Linen will restart to open the restored library. Unsaved edits in open windows will not be saved.',
     restoreConfirm: 'Restore and Restart',
     restoreCancel: 'Cancel',
     restoreDone: (path: string) => `Restored. Your previous library is at ${path}. Restarting…`,

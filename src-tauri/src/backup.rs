@@ -18,6 +18,8 @@ pub const MANIFEST_VERSION: u32 = 1;
 pub const BACKUP_DIR_PREFIX: &str = "Linen-Backup-";
 
 const LIBRARY_DIRS: &[&str] = &["Books", "Covers", "Extensions", "Dictionaries"];
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const SQLITE_SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
 
 type Result<T> = std::result::Result<T, BackupError>;
 
@@ -51,6 +53,8 @@ pub enum BackupError {
     IntegrityCheckFailed(String),
     #[error("library state lock poisoned")]
     LockPoisoned,
+    #[error("library restore is in progress")]
+    RestoreInProgress,
     #[error("failed to swap restored library: {message}{}", rollback_error.as_deref().map(|r| format!(" (rollback failed: {r})")).unwrap_or_default())]
     SwapFailed {
         message: String,
@@ -94,6 +98,7 @@ pub struct DbSnapshot {
 /// Cleans up `staging_dir` on drop if `swap_staged_restore` does not commit it.
 pub struct StagedRestore {
     pub backup_dir: PathBuf,
+    pub lib_canon: PathBuf,
     pub staging_dir: PathBuf,
     pub before_restore_dir: PathBuf,
     pub manifest: BackupManifest,
@@ -213,8 +218,15 @@ pub fn verify_backup(backup_dir: &Path, max_schema_version: u32) -> Result<Backu
         )));
     }
     let manifest_path = backup_dir.join(MANIFEST_FILE);
-    ensure_regular_file(&manifest_path, "backup manifest is missing or not a file")?;
-    let raw = std::fs::read_to_string(&manifest_path)?;
+    let manifest_meta =
+        ensure_regular_file(&manifest_path, "backup manifest is missing or not a file")?;
+    if manifest_meta.len() > MAX_MANIFEST_BYTES {
+        return Err(BackupError::InvalidManifest(format!(
+            "backup manifest exceeds {} bytes",
+            MAX_MANIFEST_BYTES
+        )));
+    }
+    let raw = read_capped_to_string(&manifest_path, MAX_MANIFEST_BYTES)?;
     let manifest: BackupManifest = serde_json::from_str(&raw)?;
     if manifest.version != MANIFEST_VERSION {
         return Err(BackupError::InvalidManifest(format!(
@@ -222,16 +234,23 @@ pub fn verify_backup(backup_dir: &Path, max_schema_version: u32) -> Result<Backu
             manifest.version
         )));
     }
+    if manifest.schema_version < 1 {
+        return Err(BackupError::InvalidManifest(
+            "manifest schema_version must be at least 1".into(),
+        ));
+    }
 
     let db_path = backup_dir.join(DB_FILE);
     let db_meta = std::fs::symlink_metadata(&db_path).map_err(|_| BackupError::MissingDatabase)?;
     if !db_meta.file_type().is_file() {
         return Err(BackupError::MissingDatabase);
     }
-    if std::fs::symlink_metadata(backup_dir.join(format!("{DB_FILE}-wal"))).is_ok() {
-        return Err(BackupError::InvalidManifest(
-            "backup contains an unexpected WAL file".into(),
-        ));
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        if std::fs::symlink_metadata(backup_dir.join(format!("{DB_FILE}{suffix}"))).is_ok() {
+            return Err(BackupError::InvalidManifest(format!(
+                "backup contains an unexpected SQLite sidecar ({DB_FILE}{suffix})"
+            )));
+        }
     }
     let actual_sha = sha256_file(&db_path)?;
     if actual_sha != manifest.db_sha256 {
@@ -266,6 +285,29 @@ pub fn verify_backup(backup_dir: &Path, max_schema_version: u32) -> Result<Backu
     if rows.len() != 1 || rows[0] != "ok" {
         return Err(BackupError::IntegrityCheckFailed(rows.join("; ")));
     }
+    let has_books: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'books')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_books {
+        return Err(BackupError::InvalidManifest(
+            "backup database is missing the books table".into(),
+        ));
+    }
+    let actual_books: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM books WHERE removed_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| BackupError::InvalidManifest(format!("failed to count books: {e}")))?;
+    if u64::try_from(actual_books).ok() != Some(manifest.book_count) {
+        return Err(BackupError::InvalidManifest(format!(
+            "backup book count mismatch (manifest {}, database {actual_books})",
+            manifest.book_count
+        )));
+    }
     Ok(manifest)
 }
 
@@ -297,6 +339,7 @@ pub fn stage_restore(
 
     let staged = StagedRestore {
         backup_dir: backup_canon.clone(),
+        lib_canon,
         staging_dir,
         before_restore_dir,
         manifest,
@@ -316,33 +359,31 @@ pub fn stage_restore(
     Ok(staged)
 }
 
-/// D2, item 132: move `library_root` aside to `.before-restore-*` and rename `staged`
+/// D2, item 132: move `staged.lib_canon` aside to `.before-restore-*` and rename `staged`
 /// into place, rolling back if the second rename fails.
-pub fn swap_staged_restore(
-    library_root: &Path,
-    mut staged: StagedRestore,
-) -> Result<RestoreResult> {
-    let parent = library_root
+pub fn swap_staged_restore(mut staged: StagedRestore) -> Result<RestoreResult> {
+    let target = staged.lib_canon.clone();
+    let parent = target
         .parent()
         .ok_or_else(|| BackupError::InvalidPath("library folder has no parent directory".into()))?;
-    let dir_name = library_root
+    let dir_name = target
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| BackupError::InvalidPath("library folder has no valid file name".into()))?;
-    let before_restore_dir = if staged.before_restore_dir.exists() {
+    let before_restore_dir = if std::fs::symlink_metadata(&staged.before_restore_dir).is_ok() {
         let stamp = folder_stamp_utc(now_ms());
         unique_path(parent, &format!("{dir_name}.before-restore-{stamp}"))
     } else {
         staged.before_restore_dir.clone()
     };
 
-    let had_original = library_root.exists();
+    let had_original = std::fs::symlink_metadata(&target).is_ok();
     if had_original {
-        std::fs::rename(library_root, &before_restore_dir)?;
+        std::fs::rename(&target, &before_restore_dir)?;
     }
-    if let Err(err) = std::fs::rename(&staged.staging_dir, library_root) {
+    if let Err(err) = std::fs::rename(&staged.staging_dir, &target) {
         let rollback_error = if had_original {
-            std::fs::rename(&before_restore_dir, library_root)
+            std::fs::rename(&before_restore_dir, &target)
                 .err()
                 .map(|e| e.to_string())
         } else {
@@ -370,7 +411,7 @@ pub fn restore_backup(
     max_schema_version: u32,
 ) -> Result<RestoreResult> {
     let staged = stage_restore(backup_dir, library_root, max_schema_version)?;
-    swap_staged_restore(library_root, staged)
+    swap_staged_restore(staged)
 }
 
 fn populate_backup<F>(
@@ -450,8 +491,14 @@ fn copy_tree_filtered(src: &Path, dst: &Path, top_dir: &str, is_top: bool) -> Re
 
 fn should_skip_entry(top_dir: &str, name: &str, is_top: bool) -> bool {
     match top_dir {
-        "Extensions" => is_top && (name == ".staging" || name.starts_with(".installing-")),
-        "Dictionaries" => name.starts_with(".tmp"),
+        "Extensions" => {
+            is_top
+                && (name == ".staging"
+                    || name.starts_with(".installing-")
+                    || name.starts_with(".old-"))
+        }
+        "Dictionaries" => name.starts_with(".tmp") || name.starts_with(".staging"),
+        "Books" => name.ends_with(".partial"),
         _ => false,
     }
 }
@@ -477,13 +524,28 @@ fn sqlite_readonly_immutable_uri(path: &Path) -> Result<String> {
     Ok(uri)
 }
 
-fn ensure_regular_file(path: &Path, message: &str) -> Result<()> {
+fn read_capped_to_string(path: &Path, max_bytes: u64) -> Result<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(BackupError::InvalidManifest(format!(
+            "backup manifest exceeds {max_bytes} bytes"
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| BackupError::InvalidManifest(format!("backup manifest is not UTF-8: {e}")))
+}
+
+fn ensure_regular_file(path: &Path, message: &str) -> Result<std::fs::Metadata> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|_| BackupError::InvalidManifest(message.to_owned()))?;
     if !meta.file_type().is_file() {
         return Err(BackupError::InvalidManifest(message.to_owned()));
     }
-    Ok(())
+    Ok(meta)
 }
 
 fn ensure_outside_library(library_root: &Path, candidate: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -503,15 +565,30 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     };
     let mut existing = abs.as_path();
     let mut tail = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            return Err(BackupError::InvalidPath(abs.display().to_string()));
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            return Err(BackupError::InvalidPath(abs.display().to_string()));
-        };
-        existing = parent;
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if std::fs::canonicalize(existing).is_err() {
+                    return Err(BackupError::InvalidPath(format!(
+                        "dangling or unreadable symlink: {}",
+                        existing.display()
+                    )));
+                }
+                break;
+            }
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name() else {
+                    return Err(BackupError::InvalidPath(abs.display().to_string()));
+                };
+                tail.push(name.to_os_string());
+                let Some(parent) = existing.parent() else {
+                    return Err(BackupError::InvalidPath(abs.display().to_string()));
+                };
+                existing = parent;
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
     let mut resolved = std::fs::canonicalize(existing)?;
     for part in tail.into_iter().rev() {
@@ -883,6 +960,7 @@ mod tests {
         let missing_staging = tmp.path().join(".linen-restore-staging-missing");
         let staged = StagedRestore {
             backup_dir,
+            lib_canon: std::fs::canonicalize(&root).unwrap(),
             staging_dir: missing_staging,
             before_restore_dir: tmp.path().join("library.before-restore-rollback-test"),
             manifest: BackupManifest {
@@ -896,7 +974,7 @@ mod tests {
             },
             committed: false,
         };
-        let err = swap_staged_restore(&root, staged).unwrap_err();
+        let err = swap_staged_restore(staged).unwrap_err();
         assert!(matches!(
             err,
             BackupError::SwapFailed {
@@ -968,10 +1046,123 @@ mod tests {
             b"v1 bytes"
         );
 
-        // An unexpected WAL sidecar beside linen.db is rejected rather than replayed.
-        std::fs::write(backup_dir.join(format!("{DB_FILE}-wal")), b"rogue wal").unwrap();
-        let err = verify_backup(&backup_dir, SCHEMA_VERSION).unwrap_err();
-        assert!(matches!(err, BackupError::InvalidManifest(_)));
+        // An unexpected WAL, SHM, or journal sidecar beside linen.db is rejected.
+        for suffix in SQLITE_SIDECAR_SUFFIXES {
+            let sidecar = backup_dir.join(format!("{DB_FILE}{suffix}"));
+            std::fs::write(&sidecar, b"rogue sidecar").unwrap();
+            let err = verify_backup(&backup_dir, SCHEMA_VERSION).unwrap_err();
+            assert!(
+                matches!(err, BackupError::InvalidManifest(_)),
+                "expected rejection for {DB_FILE}{suffix}, got {err:?}"
+            );
+            std::fs::remove_file(&sidecar).unwrap();
+        }
+    }
+
+    #[test]
+    fn verify_backup_rejects_empty_zero_schema_bad_book_count_and_oversized_manifest() {
+        let (tmp, root, store) = make_library();
+        insert_book(&store, "b1", "One");
+        let backup_dir = tmp.path().join("backup");
+        create_backup_at(store.conn(), &root, &backup_dir, "test").unwrap();
+
+        // Mismatched book_count is rejected.
+        let mut manifest: BackupManifest =
+            serde_json::from_str(&std::fs::read_to_string(backup_dir.join(MANIFEST_FILE)).unwrap())
+                .unwrap();
+        manifest.book_count = 99;
+        std::fs::write(
+            backup_dir.join(MANIFEST_FILE),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_backup(&backup_dir, SCHEMA_VERSION),
+            Err(BackupError::InvalidManifest(_))
+        ));
+
+        // Oversized backup.json (> 64 KiB) is rejected before reading.
+        let big = format!(
+            "{{\"pad\":\"{}\"}}",
+            "x".repeat((MAX_MANIFEST_BYTES as usize) + 16)
+        );
+        std::fs::write(backup_dir.join(MANIFEST_FILE), big).unwrap();
+        assert!(matches!(
+            verify_backup(&backup_dir, SCHEMA_VERSION),
+            Err(BackupError::InvalidManifest(_))
+        ));
+
+        // Empty DB with user_version = 0 is rejected for both schema_version = 0 and 1 manifests.
+        let empty_dir = tmp.path().join("empty-backup");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let empty_db = empty_dir.join(DB_FILE);
+        let conn = Connection::open(&empty_db).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated (x INTEGER);")
+            .unwrap();
+        drop(conn);
+        let sha = sha256_file(&empty_db).unwrap();
+        for schema_version in [0, 1] {
+            let m = BackupManifest {
+                version: MANIFEST_VERSION,
+                created_at: iso_utc(now_ms()),
+                app_version: env!("CARGO_PKG_VERSION").to_owned(),
+                schema_version,
+                db_sha256: sha.clone(),
+                book_count: 0,
+                reason: "test".to_owned(),
+            };
+            std::fs::write(
+                empty_dir.join(MANIFEST_FILE),
+                serde_json::to_vec_pretty(&m).unwrap(),
+            )
+            .unwrap();
+            let err = verify_backup(&empty_dir, SCHEMA_VERSION).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    BackupError::InvalidManifest(_) | BackupError::SchemaMismatch { .. }
+                ),
+                "expected rejection for schema_version={schema_version}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn excludes_staging_old_and_partial_entries() {
+        let (tmp, root, store) = make_library();
+        std::fs::write(root.join("Books/keep.epub"), b"ok").unwrap();
+        std::fs::write(root.join("Books/half.epub.partial"), b"tmp").unwrap();
+        std::fs::create_dir_all(root.join("Extensions/.old-org.example.ok")).unwrap();
+        std::fs::write(root.join("Extensions/.old-org.example.ok/main.js"), b"old").unwrap();
+        std::fs::create_dir_all(root.join("Dictionaries/.staging-abc")).unwrap();
+        std::fs::write(root.join("Dictionaries/.staging-abc/part"), b"tmp").unwrap();
+
+        let target = tmp.path().join("backup-exclusions");
+        create_backup_at(store.conn(), &root, &target, "test").unwrap();
+
+        assert!(target.join("Books/keep.epub").is_file());
+        assert!(!target.join("Books/half.epub.partial").exists());
+        assert!(!target.join("Extensions/.old-org.example.ok").exists());
+        assert!(!target.join("Dictionaries/.staging-abc").exists());
+    }
+
+    #[test]
+    fn dangling_symlink_is_rejected() {
+        let (tmp, root, store) = make_library();
+        let dangling = tmp.path().join("dangling-into-lib");
+        std::os::unix::fs::symlink(root.join("nonexistent-target"), &dangling).unwrap();
+
+        for bad in [dangling.clone(), dangling.join("nested")] {
+            let err = create_backup_into_dir(&root, &bad, "manual", |db| {
+                snapshot_database(store.conn(), db)
+            })
+            .unwrap_err();
+            assert!(
+                matches!(err, BackupError::InvalidPath(_)),
+                "expected InvalidPath for {}, got {err:?}",
+                bad.display()
+            );
+        }
     }
 
     #[test]

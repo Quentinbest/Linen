@@ -100,7 +100,7 @@ export const es: Messages = {
     backupFailed: (reason: string) => `La copia falló · ${reason}`,
     restoreConfirmTitle: '¿Restaurar la biblioteca desde una copia?',
     restoreConfirmBody:
-      'Tu biblioteca actual se moverá a una carpeta .before-restore junto a ella y Linen se reiniciará para abrir la biblioteca restaurada.',
+      'Tu biblioteca actual se moverá a una carpeta .before-restore junto a ella y Linen se reiniciará para abrir la biblioteca restaurada. Los cambios sin guardar en las ventanas abiertas no se guardarán.',
     restoreConfirm: 'Restaurar y reiniciar',
     restoreCancel: 'Cancelar',
     restoreDone: (path: string) =>

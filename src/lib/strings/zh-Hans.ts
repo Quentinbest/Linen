@@ -99,7 +99,7 @@ export const zhHans: Messages = {
     backupFailed: (reason: string) => `备份失败 · ${reason}`,
     restoreConfirmTitle: '从备份恢复书库？',
     restoreConfirmBody:
-      '当前书库会移到旁边的 .before-restore 文件夹中，Linen 会重新启动以打开恢复后的书库。',
+      '当前书库会移到旁边的 .before-restore 文件夹中，Linen 会重新启动以打开恢复后的书库。打开的窗口中尚未保存的更改不会被保存。',
     restoreConfirm: '恢复并重新启动',
     restoreCancel: '取消',
     restoreDone: (path: string) => `已恢复。之前的书库位于 ${path}。正在重新启动…`,
