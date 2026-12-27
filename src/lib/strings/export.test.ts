@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,6 +22,40 @@ function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
+}
+
+function makeFixtureRepo(): { repoDir: string; scriptPath: string } {
+  const repoDir = makeTempDir('linen-i18n-repo-')
+  cpSync(join(ROOT, 'scripts/i18n'), join(repoDir, 'scripts/i18n'), { recursive: true })
+  cpSync(join(ROOT, 'src/lib/strings'), join(repoDir, 'src/lib/strings'), { recursive: true })
+  symlinkSync(join(ROOT, 'node_modules'), join(repoDir, 'node_modules'))
+
+  const enPath = join(repoDir, 'src/lib/strings/en.ts')
+  const currentEn = readFileSync(enPath, 'utf8')
+  // Build a self-contained baseline commit so the test works in shallow CI clones
+  // where release tags such as v0.3.0 are not fetched.
+  const baselineEn = currentEn.replace(
+    /^\s*(?:autoCheckUpdates|privacy|privacyUpdates):\s*\n?\s*'[^']*',\n/gm,
+    '',
+  )
+  expect(baselineEn).not.toBe(currentEn)
+
+  const git = (args: string[]) =>
+    execFileSync('git', args, {
+      cwd: repoDir,
+      encoding: 'utf8',
+      stdio: 'pipe',
+    })
+  git(['init'])
+  git(['config', 'user.email', 'test@linen.local'])
+  git(['config', 'user.name', 'Linen Test'])
+  writeFileSync(enPath, baselineEn)
+  git(['add', 'src/lib/strings/en.ts'])
+  git(['commit', '-m', 'baseline'])
+  git(['tag', 'v0.3.0'])
+  writeFileSync(enPath, currentEn)
+
+  return { repoDir, scriptPath: join(repoDir, 'scripts/i18n/export.mjs') }
 }
 
 function parseKeys(csv: string): string[] {
@@ -60,12 +102,16 @@ describe('scripts/i18n/export.mjs --since (item 133, L-6)', () => {
   })
 
   it('exports only added or changed English keys since a git ref across all 4 locales', () => {
+    const { repoDir, scriptPath } = makeFixtureRepo()
     const fullDir = makeTempDir('linen-i18n-full-')
     const diffDir = makeTempDir('linen-i18n-diff-')
 
-    execFileSync(process.execPath, [SCRIPT, '--out', fullDir], { cwd: ROOT, encoding: 'utf8' })
-    execFileSync(process.execPath, [SCRIPT, '--since', 'v0.3.0', '--out', diffDir], {
-      cwd: ROOT,
+    execFileSync(process.execPath, [scriptPath, '--out', fullDir], {
+      cwd: repoDir,
+      encoding: 'utf8',
+    })
+    execFileSync(process.execPath, [scriptPath, '--since', 'v0.3.0', '--out', diffDir], {
+      cwd: repoDir,
       encoding: 'utf8',
     })
 
