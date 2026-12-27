@@ -2250,64 +2250,8 @@
         // Its action needs this reader: it goes when the book closes.
         jumpMessages.push(resumed.id)
       }
-      engine.focusPage()
-      // §6.4: the first page of the first book this session (cold start to last book).
-      if (!startupMarked) {
-        startupMarked = true
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => void ipc.startupMark('book').catch(() => {})),
-        )
-      }
-
-      // Wheel and trackpad come from AppKit (Spike B): one turn per roll or gesture.
-      const turns = new NativeTurns()
-      scope.addCleanup(
-        await listen<NativeScroll>('native-scroll', ({ payload }) => {
-          if (!active) return // S14: the library is on top
-          // Over a panel (the Navigator, docked or floating, included) the wheel scrolls
-          // the panel only, also once it has reached its top or bottom. Every floating
-          // layer carries data-reader-layer (Aa, Go to, ⋯, the selection bar, the note
-          // card, the peeks, the image view): S6 is for page turns, not for its own scrolling.
-          const panel = document
-            .elementFromPoint(payload.x, payload.y)
-            ?.closest('.chrome, dialog, [data-reader-layer], .navigator')
-          if (panel) return
-          // I17: a zoomed page pans with the wheel and two fingers; no page turns.
-          if (engine?.zoom && engine.zoom > 1) return
-          // B8: Scroll mode follows the wheel and trackpad, momentum included.
-          if (readingMode === 'scroll') {
-            engine?.scrollPixels(-(payload.precise ? payload.dy : payload.dy * WHEEL_LINE_PX))
-            return
-          }
-          const dir = turns.feed(payload)
-          if (dir) turn(dir)
-        }),
-      )
-      if (scope.isDisposed()) return
-      // I11: AppKit tells whether a click is the one that activated the window.
-      scope.addCleanup(
-        await listen<{ app_active: boolean; main_window: boolean; x: number; y: number }>(
-          'native-mouse-down',
-          ({ payload }) => {
-            windowJustActivated = !payload.app_active
-            clearTimeout(windowActivatedTimer)
-            if (windowJustActivated)
-              windowActivatedTimer = window.setTimeout(() => (windowJustActivated = false), 300)
-            // Q4: WebKit can drop the first press in the book's frame (seen with Contents
-            // open), so a press AppKit saw on the text closes the panel as well. Whichever
-            // of this and the frame's pointerdown comes first closes it; the other finds
-            // nothing open.
-            if (!active || !payload.main_window) return
-            const under = document.elementFromPoint(payload.x, payload.y)
-            if (!under?.closest('.stage .host')) return
-            if (closeForOutsidePress(under))
-              for (const c of engine?.view.renderer.getContents() ?? [])
-                if (c.doc.defaultView) swallowNextClick(c.doc.defaultView)
-          },
-        ),
-      )
-      if (scope.isDisposed()) return
-
+      // Register synchronous reader commands before focusing the page and before
+      // async IPC listener setup so shortcuts like ⌘J/⌘F/Esc work immediately on open.
       scope.addCleanup(handle('history.back', { run: goBack, enabled: () => history.canGoBack }))
       scope.addCleanup(handle('chapter.next', { run: () => void engine?.nextSection() }))
       scope.addCleanup(
@@ -2414,6 +2358,64 @@
       scope.addCleanup(
         handle('reader.simplifyStyles', { run: toggleSimplified, enabled: () => !fixedBook }),
       )
+
+      engine.focusPage()
+      // §6.4: the first page of the first book this session (cold start to last book).
+      if (!startupMarked) {
+        startupMarked = true
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => void ipc.startupMark('book').catch(() => {})),
+        )
+      }
+
+      // Wheel and trackpad come from AppKit (Spike B): one turn per roll or gesture.
+      const turns = new NativeTurns()
+      scope.addCleanup(
+        await listen<NativeScroll>('native-scroll', ({ payload }) => {
+          if (!active) return // S14: the library is on top
+          // Over a panel (the Navigator, docked or floating, included) the wheel scrolls
+          // the panel only, also once it has reached its top or bottom. Every floating
+          // layer carries data-reader-layer (Aa, Go to, ⋯, the selection bar, the note
+          // card, the peeks, the image view): S6 is for page turns, not for its own scrolling.
+          const panel = document
+            .elementFromPoint(payload.x, payload.y)
+            ?.closest('.chrome, dialog, [data-reader-layer], .navigator')
+          if (panel) return
+          // I17: a zoomed page pans with the wheel and two fingers; no page turns.
+          if (engine?.zoom && engine.zoom > 1) return
+          // B8: Scroll mode follows the wheel and trackpad, momentum included.
+          if (readingMode === 'scroll') {
+            engine?.scrollPixels(-(payload.precise ? payload.dy : payload.dy * WHEEL_LINE_PX))
+            return
+          }
+          const dir = turns.feed(payload)
+          if (dir) turn(dir)
+        }),
+      )
+      if (scope.isDisposed()) return
+      // I11: AppKit tells whether a click is the one that activated the window.
+      scope.addCleanup(
+        await listen<{ app_active: boolean; main_window: boolean; x: number; y: number }>(
+          'native-mouse-down',
+          ({ payload }) => {
+            windowJustActivated = !payload.app_active
+            clearTimeout(windowActivatedTimer)
+            if (windowJustActivated)
+              windowActivatedTimer = window.setTimeout(() => (windowJustActivated = false), 300)
+            // Q4: WebKit can drop the first press in the book's frame (seen with Contents
+            // open), so a press AppKit saw on the text closes the panel as well. Whichever
+            // of this and the frame's pointerdown comes first closes it; the other finds
+            // nothing open.
+            if (!active || !payload.main_window) return
+            const under = document.elementFromPoint(payload.x, payload.y)
+            if (!under?.closest('.stage .host')) return
+            if (closeForOutsidePress(under))
+              for (const c of engine?.view.renderer.getContents() ?? [])
+                if (c.doc.defaultView) swallowNextClick(c.doc.defaultView)
+          },
+        ),
+      )
+      if (scope.isDisposed()) return
       // G2: changes made in the Settings window apply here at once.
       scope.addCleanup(
         await onSettingChanged(({ key, value }) => {
