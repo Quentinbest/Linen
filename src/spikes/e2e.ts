@@ -5408,14 +5408,21 @@ export async function spikeE2E(): Promise<SpikeResult> {
           r.bottom <= innerHeight + 0.5
         try {
           // AppKit's minimum limits a person's resize, not a programmatic one: drag the
-          // window's lower-right corner (just outside the content) toward 200 × 150.
+          // right and bottom edges toward 200 × 150 (straight edges stay inside the
+          // resize halo across both macOS 13–15 and macOS 26/27 rounded window corners).
           await w.setSize(new LogicalSize(900, 640))
+          await w.setFocus()
           await settled(1200)
           await invoke('spike_mouse_drag', {
-            from: [innerWidth + 2, innerHeight + 2],
-            to: [200, 150],
+            from: [innerWidth + 2, Math.round(innerHeight / 2)],
+            to: [200, Math.round(innerHeight / 2)],
           })
-          await settled(1500)
+          await settled(800)
+          await invoke('spike_mouse_drag', {
+            from: [Math.round(innerWidth / 2), innerHeight + 2],
+            to: [Math.round(innerWidth / 2), 150],
+          })
+          await settled(1200)
           const now = (await w.innerSize()).toLogical(factor)
           const got = `${Math.round(now.width)} × ${Math.round(now.height)}`
           if (got === '900 × 640') return 'error: the drag did not resize the window at all'

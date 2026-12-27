@@ -294,54 +294,56 @@
           <button type="button" class="btn" onclick={() => (query = '')}>{t.library.clear}</button>
         </p>
       {:else}
-        <ul class="grid" class:list={view === 'list'}>
-          {#each shown as b (b.id)}
-            <li class="tile" data-book={b.id}>
-              <button
-                type="button"
-                class="open"
-                onclick={(e) => void open(b, e.currentTarget)}
-                oncontextmenu={(e) => {
-                  e.preventDefault()
-                  itemMenu(b)
-                }}
-              >
-                {#if view === 'list'}
-                  <BookCover book={b} width={36} height={54} lettering={false} />
-                {:else}
-                  <BookCover book={b} height={198} />
-                {/if}
-                <span class="tt" lang={b.language ?? undefined}>{b.title}</span>
-                <span class="ta" lang={b.language ?? undefined}>{authorOf(b)}</span>
-                <span class="tp">
-                  {#if b.finished_at}
-                    <span>{t.library.finished}</span>
-                  {:else if b.fraction === null}
-                    <span class="new">{t.library.new}</span>
+        {#key view}
+          <ul class="grid" class:list={view === 'list'}>
+            {#each shown as b (b.id)}
+              <li class="tile" data-book={b.id}>
+                <button
+                  type="button"
+                  class="open"
+                  onclick={(e) => void open(b, e.currentTarget)}
+                  oncontextmenu={(e) => {
+                    e.preventDefault()
+                    itemMenu(b)
+                  }}
+                >
+                  {#if view === 'list'}
+                    <BookCover book={b} width={36} height={54} lettering={false} />
                   {:else}
-                    <span class="bar"><i style:width="{percent(b)}%"></i></span>
-                    <span>{t.library.percent(b.fraction ?? 0)}</span>
+                    <BookCover book={b} height={198} />
                   {/if}
-                  {#if b.damaged_items > 0}
-                    <span class="damaged">{t.library.damaged(b.damaged_items)}</span>
+                  <span class="tt" lang={b.language ?? undefined}>{b.title}</span>
+                  <span class="ta" lang={b.language ?? undefined}>{authorOf(b)}</span>
+                  <span class="tp">
+                    {#if b.finished_at}
+                      <span>{t.library.finished}</span>
+                    {:else if b.fraction === null}
+                      <span class="new">{t.library.new}</span>
+                    {:else}
+                      <span class="bar"><i style:width="{percent(b)}%"></i></span>
+                      <span>{t.library.percent(b.fraction ?? 0)}</span>
+                    {/if}
+                    {#if b.damaged_items > 0}
+                      <span class="damaged">{t.library.damaged(b.damaged_items)}</span>
+                    {/if}
+                  </span>
+                  {#if view === 'list'}
+                    <span class="when"
+                      >{b.opened_at ? openedAgo(b.opened_at, now) : t.library.neverOpened}</span
+                    >
                   {/if}
-                </span>
-                {#if view === 'list'}
-                  <span class="when"
-                    >{b.opened_at ? openedAgo(b.opened_at, now) : t.library.neverOpened}</span
-                  >
-                {/if}
-              </button>
-              <button
-                type="button"
-                class="more"
-                aria-label={t.library.itemMenu(b.title)}
-                aria-haspopup="menu"
-                onclick={() => itemMenu(b)}><Icon name="more" size={18} /></button
-              >
-            </li>
-          {/each}
-        </ul>
+                </button>
+                <button
+                  type="button"
+                  class="more"
+                  aria-label={t.library.itemMenu(b.title)}
+                  aria-haspopup="menu"
+                  onclick={() => itemMenu(b)}><Icon name="more" size={18} /></button
+                >
+              </li>
+            {/each}
+          </ul>
+        {/key}
       {/if}
     </section>
   {/if}
