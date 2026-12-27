@@ -606,7 +606,7 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn unique_path(parent: &Path, base: &str) -> PathBuf {
+pub(crate) fn unique_path(parent: &Path, base: &str) -> PathBuf {
     let mut suffix = 0_u64;
     loop {
         let name = if suffix == 0 {
@@ -705,7 +705,7 @@ fn iso_utc(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
 
-fn folder_stamp_utc(ms: i64) -> String {
+pub(crate) fn folder_stamp_utc(ms: i64) -> String {
     let (year, month, day, hour, min, sec, _) = civil_utc(ms);
     format!("{year:04}-{month:02}-{day:02}-{hour:02}{min:02}{sec:02}")
 }

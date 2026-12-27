@@ -370,6 +370,30 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (library, name)
     );
     "#,
+    // 17: item 129(a) (amends SD6/PS8): drop the 20 dormant sync tables.
+    // `sync_versions` references `sync_libraries`, so drop it first (FK-safe).
+    r#"
+    DROP TABLE IF EXISTS sync_versions;
+    DROP TABLE IF EXISTS sync_bodies;
+    DROP TABLE IF EXISTS sync_books;
+    DROP TABLE IF EXISTS sync_changes;
+    DROP TABLE IF EXISTS sync_seen;
+    DROP TABLE IF EXISTS sync_aside;
+    DROP TABLE IF EXISTS sync_stopped;
+    DROP TABLE IF EXISTS sync_undo;
+    DROP TABLE IF EXISTS sync_counted;
+    DROP TABLE IF EXISTS sync_question;
+    DROP TABLE IF EXISTS sync_deleted;
+    DROP TABLE IF EXISTS sync_late;
+    DROP TABLE IF EXISTS sync_late_over;
+    DROP TABLE IF EXISTS sync_late_seen;
+    DROP TABLE IF EXISTS sync_late_passes;
+    DROP TABLE IF EXISTS sync_change_lists;
+    DROP TABLE IF EXISTS sync_spine_versions;
+    DROP TABLE IF EXISTS sync_touch;
+    DROP TABLE IF EXISTS sync_pass_state;
+    DROP TABLE IF EXISTS sync_libraries;
+    "#,
 ];
 
 /// Latest schema version matching `PRAGMA user_version`.
@@ -381,8 +405,8 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("database schema version {0} is newer than this app ({1})")]
     TooNew(i64, i64),
-    #[error(transparent)]
-    Sync(#[from] crate::sync::journal::JournalError),
+    #[error("pre-v17 migration backup failed: {0}")]
+    PreMigrationBackup(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -450,40 +474,6 @@ pub struct DictionaryRow {
     pub updated_at: i64,
 }
 
-/// One annotation row, and whether it is marked deleted.
-pub(crate) fn annotation_row(
-    conn: &Connection,
-    id: &str,
-) -> rusqlite::Result<Option<(AnnotationRow, bool)>> {
-    conn
-        .query_row(
-            "SELECT id, book_id, anchored_content_hash, color, cfi_range, quote_exact, quote_prefix,
-                    quote_suffix, note, created_at, updated_at, anchor_status, deleted_at IS NOT NULL
-             FROM annotations WHERE id = ?1",
-            [id],
-            |r| {
-                Ok((
-                    AnnotationRow {
-                        id: r.get(0)?,
-                        book_id: r.get(1)?,
-                        anchored_content_hash: r.get(2)?,
-                        color: r.get(3)?,
-                        cfi_range: r.get(4)?,
-                        quote_exact: r.get(5)?,
-                        quote_prefix: r.get(6)?,
-                        quote_suffix: r.get(7)?,
-                        note: r.get(8)?,
-                        created_at: r.get(9)?,
-                        updated_at: r.get(10)?,
-                        anchor_status: r.get(11)?,
-                    },
-                    r.get(12)?,
-                ))
-            },
-        )
-        .optional()
-}
-
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -491,22 +481,73 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Schema version that drops the dormant `sync_*` tables (item 129(a)).
+const DROP_SYNC_TABLES_VERSION: usize = 17;
+
+/// Item 129(a): if a file-backed pre-v17 database holds rows in `sync_versions`,
+/// snapshot the library beside `lib_root` before migration v17 drops the tables.
+fn maybe_backup_before_v17(conn: &Connection, db_path: &Path) -> Result<()> {
+    let has_sync_versions: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_versions')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_sync_versions {
+        return Ok(());
+    }
+    let row_count: i64 = conn.query_row("SELECT COUNT(*) FROM sync_versions", [], |r| r.get(0))?;
+    if row_count == 0 {
+        return Ok(());
+    }
+    let abs_db = if db_path.is_absolute() {
+        db_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| StoreError::PreMigrationBackup(e.to_string()))?
+            .join(db_path)
+    };
+    let Some(lib_root) = abs_db.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Err(StoreError::PreMigrationBackup(format!(
+            "database {} has no parent library folder",
+            db_path.display()
+        )));
+    };
+    let lib_canon = std::fs::canonicalize(lib_root)
+        .map_err(|e| StoreError::PreMigrationBackup(e.to_string()))?;
+    let Some(parent) = lib_canon.parent() else {
+        return Err(StoreError::PreMigrationBackup(format!(
+            "library folder {} has no parent directory",
+            lib_canon.display()
+        )));
+    };
+    let name = lib_canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("library");
+    let stamp = crate::backup::folder_stamp_utc(now_ms());
+    let backup_dir =
+        crate::backup::unique_path(parent, &format!("{name}.pre-v17-migration-{stamp}"));
+    crate::backup::create_backup_at(conn, &lib_canon, &backup_dir, "pre-migration")
+        .map_err(|e| StoreError::PreMigrationBackup(e.to_string()))?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, Some(path))
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, db_path: Option<&Path>) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         let mut store = Store { conn };
-        store.migrate()?;
+        store.migrate(db_path)?;
         Ok(store)
     }
 
@@ -516,17 +557,28 @@ impl Store {
             .pragma_query_value(None, "user_version", |r| r.get(0))?)
     }
 
-    fn migrate(&mut self) -> Result<()> {
+    fn migrate(&mut self, db_path: Option<&Path>) -> Result<()> {
         let current = self.schema_version()?;
         let latest = i64::from(SCHEMA_VERSION);
         if current > latest {
             return Err(StoreError::TooNew(current, latest));
         }
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+            if i + 1 == DROP_SYNC_TABLES_VERSION {
+                if let Some(path) = db_path {
+                    maybe_backup_before_v17(&self.conn, path)?;
+                }
+            }
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
+            if i + 1 == DROP_SYNC_TABLES_VERSION {
+                // Reclaim pages freed by dropping the 20 sync tables (item 129(a)).
+                if let Err(e) = self.conn.execute_batch("VACUUM;") {
+                    log::warn!("post-v17 VACUUM skipped: {e}");
+                }
+            }
         }
         Ok(())
     }
@@ -641,15 +693,6 @@ impl Store {
             "UPDATE books SET opened_at = ?2 WHERE id = ?1",
             params![book_id, now_ms()],
         )?;
-        // SY7, SY12: journalled with the write, when a library is joined.
-        crate::sync::local::on_position(
-            &tx,
-            book_id,
-            cfi,
-            fraction,
-            chapter_label,
-            now_ms() as u64,
-        )?;
         tx.commit()?;
         Ok(())
     }
@@ -722,7 +765,6 @@ impl Store {
     /// Insert or update an annotation; saving a deleted one restores it (Undo, A7).
     pub fn save_annotation(&mut self, a: &AnnotationRow) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let before = annotation_row(&tx, &a.id)?;
         tx.execute(
             "INSERT INTO annotations (id, book_id, anchored_content_hash, color, cfi_range, quote_exact,
                  quote_prefix, quote_suffix, note, created_at, updated_at, deleted_at, anchor_status)
@@ -750,9 +792,6 @@ impl Store {
                 a.anchor_status
             ],
         )?;
-        // SY7, SY13: a deleted row brought back by a save counts as new.
-        let before = before.filter(|(_, deleted)| !deleted).map(|(row, _)| row);
-        crate::sync::local::on_annotation(&tx, before.as_ref(), a, now_ms() as u64)?;
         tx.commit()?;
         Ok(())
     }
@@ -760,29 +799,21 @@ impl Store {
     /// A7: delete at once; the row stays (marked deleted) so Undo can restore it exactly.
     pub fn delete_annotation(&mut self, id: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let before = annotation_row(&tx, id)?;
         tx.execute(
             "UPDATE annotations SET deleted_at = ?2 WHERE id = ?1",
             params![id, now_ms()],
         )?;
-        if let Some((row, false)) = before {
-            crate::sync::local::on_annotation_deleted(&tx, &row, now_ms() as u64)?;
-        }
         tx.commit()?;
         Ok(())
     }
 
-    /// A7's Undo; SY19: the restored highlight comes back on every device.
+    /// A7's Undo: restores a deleted annotation.
     pub fn restore_annotation(&mut self, id: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let before = annotation_row(&tx, id)?;
         tx.execute(
             "UPDATE annotations SET deleted_at = NULL WHERE id = ?1",
             [id],
         )?;
-        if let Some((row, true)) = before {
-            crate::sync::local::on_annotation_restored(&tx, &row, now_ms() as u64)?;
-        }
         tx.commit()?;
         Ok(())
     }
@@ -952,13 +983,119 @@ mod tests {
             "book_damage",
             "book_settings",
             "books",
+            "dictionaries",
+            "extension_secrets",
             "extension_storage",
             "extensions",
             "positions",
+            "search_text",
             "settings",
         ] {
             assert!(tables.contains(&t.to_string()), "{t}");
         }
+        assert!(
+            !tables.iter().any(|t| t.starts_with("sync_")),
+            "unexpected sync table(s): {tables:?}"
+        );
+    }
+
+    #[test]
+    fn v16_with_sync_versions_backs_up_before_dropping_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib_dir = tmp.path().join("library");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let db_path = lib_dir.join("linen.db");
+        let v16_sql = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-v16.sql"),
+        )
+        .unwrap();
+        {
+            let c = Connection::open(&db_path).unwrap();
+            c.execute_batch(&v16_sql).unwrap();
+        }
+
+        let store = Store::open(&db_path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), i64::from(SCHEMA_VERSION));
+
+        let sync_objs: Vec<String> = store
+            .conn()
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type IN ('table', 'index', 'view', 'trigger') AND name LIKE 'sync_%'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(sync_objs.is_empty(), "leftover sync objects: {sync_objs:?}");
+        let integrity: String = store
+            .conn()
+            .pragma_query_value(None, "integrity_check", |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        assert_eq!(store.books().unwrap().len(), 2);
+
+        let backups: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("library.pre-v17-migration-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one pre-v17 backup: {backups:?}");
+        let manifest = crate::backup::verify_backup(&backups[0], SCHEMA_VERSION).unwrap();
+        assert_eq!(manifest.reason, "pre-migration");
+        assert_eq!(manifest.schema_version, 16);
+
+        let backup_conn = Connection::open(backups[0].join("linen.db")).unwrap();
+        let saved_rows: i64 = backup_conn
+            .query_row("SELECT COUNT(*) FROM sync_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(saved_rows, 1);
+    }
+
+    #[test]
+    fn v16_with_empty_sync_versions_skips_backup_and_drops_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib_dir = tmp.path().join("library");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        let db_path = lib_dir.join("linen.db");
+        let v16_sql = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-v16.sql"),
+        )
+        .unwrap();
+        {
+            let c = Connection::open(&db_path).unwrap();
+            c.execute_batch(&v16_sql).unwrap();
+            c.execute("DELETE FROM sync_versions", []).unwrap();
+        }
+
+        let store = Store::open(&db_path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), i64::from(SCHEMA_VERSION));
+        let sync_tables: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'sync_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sync_tables, 0);
+        let backups: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("library.pre-v17-migration-"))
+            })
+            .collect();
+        assert!(backups.is_empty(), "unexpected backup(s): {backups:?}");
     }
 
     #[test]

@@ -37,28 +37,21 @@ encoding_rs = "0.8"
 unicode-normalization = "0.1"
 ammonia = "4"
 security-framework = "3"
-# SP4's one suite (docs/sync-protocol.md): signatures, key agreement, sealing,
-# derivation and the recovery code. getrandom is the OS's CSPRNG (SP1).
-# The crates and their releases: docs/decisions.md, "SP4's exact inputs and the
-# envelope", (7), approved 2026-10-21.
-ed25519-dalek = "3.0.0"
-x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
-chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
-hkdf = "0.13.0"
-hmac = "0.13.0"
-argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
-getrandom = "0.4.3"
+ed25519-dalek = { version = "3.0.0", optional = true }
 minisign-verify = "0.3"
 tempfile = { version = "3", optional = true }
 
 [features]
 # Phase 0 spike harness (docs/spikes/). Never enabled in product builds.
-spikes = ["dep:tempfile"]
+spikes = ["dep:tempfile", "dep:ed25519-dalek"]
 
 [dev-dependencies]
 tempfile = "3"
 # examples/verify_update.rs checks a release's updater archive as the updater does.
 base64 = "0.23"
+# extensions/catalog.rs tests and examples/sign_catalog.rs sign catalogs.
+ed25519-dalek = "3.0.0"
+getrandom = "0.4.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSPasteboard", "NSAccessibility", "NSEvent", "NSApplication", "NSResponder", "NSWindow", "NSGraphics", "NSButton", "NSControl", "NSView", "NSAlert", "NSTextField", "NSSecureTextField", "NSRunningApplication"] }
