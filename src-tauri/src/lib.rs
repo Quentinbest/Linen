@@ -10,7 +10,6 @@ pub mod import;
 pub mod native;
 pub mod native_input;
 pub mod store;
-pub mod sync;
 pub mod updater;
 
 #[cfg(feature = "spikes")]
@@ -217,7 +216,6 @@ pub fn run() {
         spikes::spike_vault_deny,
         spikes::spike_vault_has,
         spikes::spike_bundle_languages,
-        spikes::sync_slice::spike_sync_slice,
         spikes::spike_catalog_server,
         spikes::spike_exit
     ));
