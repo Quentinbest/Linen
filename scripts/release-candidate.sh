@@ -45,7 +45,9 @@ if [ "${1:-}" = "--check-ready" ]; then
     v[0-9]*.[0-9]*.[0-9]*) ;;
     *) fail "usage: release-candidate.sh --check-ready vX.Y.Z" ;;
   esac
-  exec python3 "$ROOT/scripts/check-release-ready.py" --strict --receipt-dir "$ROOT/.local" "$ROOT/docs/releases/$TAG.md"
+  TAG_COMMIT=$(git -C "$ROOT" rev-parse --verify "${TAG}^{commit}" 2>/dev/null) ||
+    fail "tag $TAG not found in local git repo; fetch tags before --check-ready"
+  exec python3 "$ROOT/scripts/check-release-ready.py" --strict --commit "$TAG_COMMIT" --receipt-dir "$ROOT/.local" "$ROOT/docs/releases/$TAG.md"
 fi
 
 if [ "${1:-}" = "--restore" ]; then

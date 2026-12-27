@@ -356,11 +356,19 @@ def main(argv: list[str]) -> int:
     receipt_summary = ""
     if args.strict:
         repo_root = Path(__file__).resolve().parent.parent
-        target_sha = (
-            args.commit.lower()
-            if args.commit
-            else extract_doc_commit(markdown) or git_head_sha(repo_root)
-        )
+        doc_commit = extract_doc_commit(markdown)
+        if args.commit:
+            target_sha = args.commit.lower()
+            if not doc_commit:
+                errors.append(
+                    f"release doc is missing a 'Release commit:' SHA matching --commit {target_sha!r}"
+                )
+            elif not sha_matches(target_sha, doc_commit):
+                errors.append(
+                    f"release doc commit {doc_commit!r} does not match --commit {target_sha!r}"
+                )
+        else:
+            target_sha = doc_commit or git_head_sha(repo_root)
         if not target_sha:
             errors.append("could not determine target commit SHA from release doc or git HEAD")
         else:
