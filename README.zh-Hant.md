@@ -30,7 +30,7 @@ Linen 是一款安靜的 macOS EPUB 閱讀器。它不打擾你讀書：內文�
 2. 從[最新版本](https://github.com/Quentinbest/Linen/releases/latest)下載 DMG：Apple 晶片請選 `aarch64`，Intel 處理器的 Mac 請選 `x64`。打開 DMG，將 Linen 拖到「應用程式」檔案夾。
 3. **第一次打開。** Linen 尚未以 Apple Developer ID 簽署，因此 macOS 會在打開前詢問。按住 Control 鍵並按一下 Linen，選擇「打開」，再按「打開」；或先打開一次，再到「系統設定 › 隱私權與安全性」選擇「強制打開」。
 
-Linen 每天檢查一次更新，並自動安裝經過簽署的更新。各版本的變更請見 [`CHANGELOG.md`](CHANGELOG.md)（英文）。
+Linen 每天檢查一次更新，並自動安裝經過簽署的更新（可在「設定 › 一般」中關閉）。各版本的變更請見 [`CHANGELOG.md`](CHANGELOG.md)（英文）。
 
 ### 讀第一本書
 
@@ -54,7 +54,13 @@ Linen 每天檢查一次更新，並自動安裝經過簽署的更新。各版�
 
 ### 隱私權
 
-Linen 不會將任何資料傳送到任何地方。發生問題時，詳細資訊只會寫入這部 Mac 上的當機記錄（`~/Library/Logs/app.linen.reader/crash.log`）。「設定 › 關於」可以找到它，你可以自行決定是否附在電子郵件中。延伸功能只能連線到自己宣告的主機，而且必須先經過你允許。
+Linen 不會傳送任何遙測或分析資料，你的書籍、螢光標示與閱讀位置都保存在這部 Mac 上。它只會在以下三種情況下連線至網路：
+
+- 每天透過 GitHub Releases 自動檢查更新（可在「設定 › 一般」中關閉）。
+- 瀏覽延伸功能時，由你選擇啟用的 GitHub Pages 延伸功能目錄。
+- 你為已安裝延伸功能明確核准的主機。
+
+發生問題時，詳細資訊只會寫入這部 Mac 上的當機記錄（`~/Library/Logs/app.linen.reader/crash.log`）。「設定 › 關於」可以找到它，你可以自行決定是否附在電子郵件中。
 
 ![Linen 的夜間主題](docs/readme/night.png)
 

@@ -30,7 +30,7 @@ Linen 是一款安静的 macOS EPUB 阅读器。它不打扰你读书：正文�
 2. 从[最新版本](https://github.com/Quentinbest/Linen/releases/latest)下载 DMG：Apple 芯片选择 `aarch64`，Intel 芯片的 Mac 选择 `x64`。打开 DMG，把 Linen 拖到“应用程序”文件夹。
 3. **首次打开。** Linen 尚未使用 Apple Developer ID 签名，因此 macOS 会在打开前询问。按住 Control 键点按 Linen，选择“打开”，再点“打开”；或者先打开一次，然后在“系统设置 › 隐私与安全性”中选择“仍要打开”。
 
-Linen 每天检查一次更新，并自动安装经过签名的更新。各版本的改动见 [`CHANGELOG.md`](CHANGELOG.md)（英文）。
+Linen 每天检查一次更新，并自动安装经过签名的更新（可在“设置 › 通用”中关闭）。各版本的改动见 [`CHANGELOG.md`](CHANGELOG.md)（英文）。
 
 ### 读第一本书
 
@@ -54,7 +54,13 @@ Linen 每天检查一次更新，并自动安装经过签名的更新。各版�
 
 ### 隐私
 
-Linen 不会向任何地方发送任何数据。出现问题时，详情只写入这台 Mac 上的崩溃日志（`~/Library/Logs/app.linen.reader/crash.log`）。“设置 › 关于”可以找到它，你可以自行决定是否把它附在邮件中。扩展只能访问自己声明的主机，而且必须先经你允许。
+Linen 不会发送任何遥测或分析数据，你的图书、高亮和阅读位置都保存在这台 Mac 上。它仅在以下三种情况下连接网络：
+
+- 每天通过 GitHub Releases 自动检查更新（可在“设置 › 通用”中关闭）。
+- 浏览扩展时，由你选择启用的 GitHub Pages 扩展目录。
+- 你为已安装扩展明确批准的主机。
+
+出现问题时，详情只写入这台 Mac 上的崩溃日志（`~/Library/Logs/app.linen.reader/crash.log`）。“设置 › 关于”可以找到它，你可以自行决定是否把它附在邮件中。
 
 ![Linen 的夜间主题](docs/readme/night.png)
 

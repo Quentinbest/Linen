@@ -165,6 +165,7 @@ pub fn run() {
                 crashlog::crash_log_show,
                 updater::app_restart,
                 updater::open_release_page,
+                updater::updater_check_now,
                 dictionary::look_up,
                 dictionary::open_dictionary,
                 dictionaries::commands::dict_list,
@@ -257,6 +258,7 @@ pub fn run() {
             )));
             commands::flush_pending_opens(app.handle());
             native_input::install(app.handle());
+            app.manage(updater::UpdaterState::default());
             updater::start(app.handle());
             #[cfg(feature = "spikes")]
             spikes::setup(app)?;

@@ -37,6 +37,14 @@ describe('L-1 the page language', () => {
   it('every language has a name in its own script', () => {
     for (const l of strings.AVAILABLE) expect(strings.LANGUAGE_NAMES[l]).toBeTruthy()
   })
+  it('marks unreviewed locales as (Beta) (item 133, L-6)', () => {
+    expect(strings.isBetaLocale('en')).toBe(false)
+    expect(strings.languageLabel('en')).toBe('English')
+    for (const l of ['es', 'ja', 'zh-Hans', 'zh-Hant'] as const) {
+      expect(strings.isBetaLocale(l)).toBe(true)
+      expect(strings.languageLabel(l)).toBe(`${strings.LANGUAGE_NAMES[l]} (Beta)`)
+    }
+  })
 })
 
 describe('en-XA pseudo-locale', () => {

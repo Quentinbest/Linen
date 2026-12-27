@@ -66,6 +66,22 @@ export const LANGUAGE_NAMES: Record<Locale, string> = {
   'en-XA': 'Pseudo (en-XA)',
 }
 
+/**
+ * Item 133, L-6: locales whose current catalogue has completed native review.
+ * Post-v0.3.0 additions in other shipped locales are marked `(Beta)` until reviewed.
+ */
+export const REVIEWED_LOCALES: ReadonlySet<Locale> = new Set(['en'])
+
+/** Item 133, L-6: true when `l` contains translations pending native review. */
+export function isBetaLocale(l: Locale): boolean {
+  return !REVIEWED_LOCALES.has(l)
+}
+
+/** Item 133, L-6: display name for Settings › General › Language, with `(Beta)` when unreviewed. */
+export function languageLabel(l: Locale): string {
+  return isBetaLocale(l) ? `${LANGUAGE_NAMES[l]} (Beta)` : LANGUAGE_NAMES[l]
+}
+
 /** Keys a catalogue lacked, filled from English (dev builds warn; tests read it). */
 export const missingKeys: string[] = []
 

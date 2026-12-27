@@ -28,7 +28,7 @@ Linen is a quiet EPUB reader for macOS. It keeps out of the book's way: the text
 2. Download the DMG from the [latest release](https://github.com/Quentinbest/Linen/releases/latest): `aarch64` for Apple silicon, `x64` for Intel Macs. Open it and drag Linen to Applications.
 3. **The first open.** Linen is not yet signed with an Apple Developer ID, so macOS asks before opening it. Control-click Linen and choose **Open**, then **Open** again; or open it once, then choose **Open Anyway** in System Settings › Privacy & Security.
 
-Linen checks for an update once a day and installs signed updates by itself. What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md).
+Linen checks for an update once a day and installs signed updates by itself (you can turn this off in Settings › General). What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ### Your first book
 
@@ -52,7 +52,13 @@ Linen checks for an update once a day and installs signed updates by itself. Wha
 
 ### Privacy
 
-Linen sends nothing anywhere. If something goes wrong, the details go to a crash log on this Mac (`~/Library/Logs/app.linen.reader/crash.log`). Settings › About reveals it, so you can attach it to an email if you choose. Extensions reach the network only through hosts they declare, and only after you allow them.
+Linen makes no telemetry or analytics requests and keeps your books, highlights and reading position on this Mac. It connects to the network only in three cases:
+
+- Daily automatic update checks against GitHub Releases (can be turned off in Settings › General).
+- The opt-in extension catalog on GitHub Pages when you browse extensions.
+- Hosts you explicitly approve for an installed extension.
+
+If something goes wrong, the details go to a crash log on this Mac (`~/Library/Logs/app.linen.reader/crash.log`). Settings › About reveals it, so you can attach it to an email if you choose.
 
 ![Linen's Night theme](docs/readme/night.png)
 
