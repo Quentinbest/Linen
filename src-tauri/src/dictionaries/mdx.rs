@@ -22,6 +22,12 @@ pub const MAX_ENTRY: u64 = 4 * 1024 * 1024;
 pub const MAX_RESOURCE: u64 = 16 * 1024 * 1024;
 /// The key index of a whole dictionary, after decompression.
 const MAX_KEY_INDEX: u64 = 64 * 1024 * 1024;
+/// Compressed key index ceiling (uncompressed cap plus worst-case zlib overhead).
+const MAX_COMP_KEY_INDEX: u64 = MAX_KEY_INDEX + (MAX_KEY_INDEX / 100) + 1024;
+/// The record block table of a whole dictionary.
+const MAX_RECORD_INDEX: u64 = 64 * 1024 * 1024;
+/// Compressed block ceiling (uncompressed cap plus worst-case zlib overhead).
+const MAX_COMP_BLOCK: u64 = MAX_BLOCK + (MAX_BLOCK / 100) + 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum MdxError {
@@ -219,7 +225,10 @@ fn unpack(block: &[u8], plain: u64, cap: u64, what: &'static str) -> Result<Vec<
         1 => return Err(MdxError::Lzo),
         2 => {
             // Read at most one byte past the stated size: a bomb stops there.
-            let mut out = Vec::with_capacity(plain.min(cap) as usize);
+            // Bound upfront reservation to a modest multiple of the compressed payload so a
+            // tiny malformed block claiming a large `plain` cannot pre-allocate `cap`.
+            let init_cap = payload.len().saturating_mul(4).min(plain.min(cap) as usize);
+            let mut out = Vec::with_capacity(init_cap);
             flate2::read::ZlibDecoder::new(payload)
                 .take(plain + 1)
                 .read_to_end(&mut out)
@@ -365,12 +374,12 @@ impl Mdx {
             (n, n)
         };
         let key_blocks_len = c.num(v2)?;
-        // DX13: counts and lengths against what the file can hold.
+        // DX13: counts and lengths against what the file can hold and hard caps.
         let left = file_len.saturating_sub(at);
         if index_comp > left || key_blocks_len > left - index_comp.min(left) {
             return Err(MdxError::Corrupt("the key index runs past the file's end"));
         }
-        if index_plain > MAX_KEY_INDEX {
+        if index_plain > MAX_KEY_INDEX || index_comp > MAX_COMP_KEY_INDEX {
             return Err(MdxError::TooLarge("the key index"));
         }
         // Every entry takes at least a few bytes of its key block.
@@ -379,7 +388,9 @@ impl Mdx {
                 "the entry count is more than the file holds",
             ));
         }
-        let mut index = vec![0u8; index_comp as usize];
+        let index_comp_len =
+            usize::try_from(index_comp).map_err(|_| MdxError::TooLarge("the key index"))?;
+        let mut index = vec![0u8; index_comp_len];
         f.read_exact(&mut index)?;
         at += index_comp;
         let index = if v2 {
@@ -398,7 +409,8 @@ impl Mdx {
             data: &index,
             at: 0,
         };
-        let mut key_blocks = Vec::with_capacity(num_key_blocks.min(1 << 20) as usize);
+        let key_cap = num_key_blocks.min((index.len() / 14) as u64).min(1 << 20) as usize;
+        let mut key_blocks = Vec::with_capacity(key_cap);
         let mut block_at = at;
         let mut counted = 0u64;
         while !c.done() {
@@ -420,7 +432,7 @@ impl Mdx {
             }
             let comp = c.num(v2)?;
             let plain = c.num(v2)?;
-            if plain > MAX_BLOCK {
+            if comp > MAX_COMP_BLOCK || plain > MAX_BLOCK {
                 return Err(MdxError::TooLarge("a key block"));
             }
             key_blocks.push(KeyBlock {
@@ -451,26 +463,38 @@ impl Mdx {
         let record_index_len = c.num(v2)?;
         let record_blocks_len = c.num(v2)?;
         let pair = if v2 { 16 } else { 8 };
+        let expected_index_len = num_record_blocks.checked_mul(pair);
+        let total_record_bytes = record_index_len.checked_add(record_blocks_len);
         if record_entries != entries
-            || record_index_len != num_record_blocks.saturating_mul(pair)
-            || record_index_len.saturating_add(record_blocks_len) > file_len.saturating_sub(at)
+            || expected_index_len != Some(record_index_len)
+            || !total_record_bytes.is_some_and(|n| n <= file_len.saturating_sub(at))
         {
             return Err(MdxError::Corrupt(
                 "the record index runs past the file's end",
             ));
         }
-        let mut rindex = vec![0u8; record_index_len as usize];
+        if record_index_len > MAX_RECORD_INDEX || num_record_blocks > MAX_RECORD_INDEX / 8 {
+            return Err(MdxError::TooLarge("the record index"));
+        }
+        let rindex_len = usize::try_from(record_index_len)
+            .map_err(|_| MdxError::TooLarge("the record index"))?;
+        let mut rindex = vec![0u8; rindex_len];
         f.read_exact(&mut rindex)?;
         at += record_index_len;
         let mut c = Cursor {
             data: &rindex,
             at: 0,
         };
-        let mut record_blocks = Vec::with_capacity(num_record_blocks as usize);
+        let rb_cap = usize::try_from(num_record_blocks)
+            .map_err(|_| MdxError::TooLarge("the record index"))?;
+        let mut record_blocks = Vec::with_capacity(rb_cap);
         let (mut file_at, mut plain_at) = (at, 0u64);
         while !c.done() {
             let comp = c.num(v2)?;
             let plain = c.num(v2)?;
+            if comp > MAX_COMP_BLOCK {
+                return Err(MdxError::TooLarge("a record block"));
+            }
             record_blocks.push(RecordBlock {
                 file_at,
                 comp,
@@ -501,12 +525,23 @@ impl Mdx {
         })
     }
 
-    fn read_at(&self, f: &mut File, at: u64, len: u64) -> Result<Vec<u8>> {
-        if at.checked_add(len).map_or(true, |e| e > self.file_len) {
+    fn read_at(
+        &self,
+        f: &mut File,
+        at: u64,
+        len: u64,
+        cap: u64,
+        what: &'static str,
+    ) -> Result<Vec<u8>> {
+        if len > cap {
+            return Err(MdxError::TooLarge(what));
+        }
+        if at > self.file_len || len > self.file_len - at {
             return Err(MdxError::Corrupt("a block runs past the file's end"));
         }
+        let n = usize::try_from(len).map_err(|_| MdxError::TooLarge(what))?;
         f.seek(SeekFrom::Start(at))?;
-        let mut buf = vec![0u8; len as usize];
+        let mut buf = vec![0u8; n];
         f.read_exact(&mut buf)?;
         Ok(buf)
     }
@@ -518,7 +553,7 @@ impl Mdx {
         let id = if v2 { 8 } else { 4 };
         let mut seen = 0u64;
         for b in &self.key_blocks {
-            let raw = self.read_at(&mut f, b.file_at, b.comp)?;
+            let raw = self.read_at(&mut f, b.file_at, b.comp, MAX_COMP_BLOCK, "a key block")?;
             let plain = unpack(&raw, b.plain, MAX_BLOCK, "a key block")?;
             let mut i = 0usize;
             while i < plain.len() {
@@ -584,7 +619,7 @@ impl Mdx {
             if b.plain_at >= end && end > start {
                 break;
             }
-            let raw = self.read_at(&mut f, b.file_at, b.comp)?;
+            let raw = self.read_at(&mut f, b.file_at, b.comp, MAX_COMP_BLOCK, "a record block")?;
             let plain = unpack(&raw, b.plain, MAX_BLOCK, "a record block")?;
             let from = start.saturating_sub(b.plain_at) as usize;
             let to = (end.min(b.plain_at + b.plain) - b.plain_at) as usize;
@@ -924,5 +959,199 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn write_v2_prefix(buf: &mut Vec<u8>) {
+        let xml = r#"<Dictionary GeneratedByEngineVersion="2.0" Encrypted="0" Encoding="UTF-8" Title="Crafted"/>"#;
+        let mut hbytes = Vec::with_capacity((xml.len() + 1) * 2);
+        for u in xml.encode_utf16() {
+            hbytes.extend_from_slice(&u.to_le_bytes());
+        }
+        hbytes.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&(hbytes.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&hbytes);
+        buf.extend_from_slice(&adler32(&hbytes).to_le_bytes());
+    }
+
+    fn push_v2_key_header(
+        buf: &mut Vec<u8>,
+        num_key_blocks: u64,
+        entries: u64,
+        index_plain: u64,
+        index_comp: u64,
+        key_blocks_len: u64,
+    ) {
+        let mut head = Vec::with_capacity(40);
+        for v in [
+            num_key_blocks,
+            entries,
+            index_plain,
+            index_comp,
+            key_blocks_len,
+        ] {
+            head.extend_from_slice(&v.to_be_bytes());
+        }
+        buf.extend_from_slice(&head);
+        buf.extend_from_slice(&adler32(&head).to_be_bytes());
+    }
+
+    fn wrap_stored_block(plain: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + plain.len());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&adler32(plain).to_be_bytes());
+        out.extend_from_slice(plain);
+        out
+    }
+
+    fn minimal_v2_key_index(entries: u64, kb_comp: u64, kb_plain: u64) -> Vec<u8> {
+        let mut idx = Vec::new();
+        idx.extend_from_slice(&entries.to_be_bytes());
+        for word in [b"a", b"a"] {
+            idx.extend_from_slice(&(word.len() as u16).to_be_bytes());
+            idx.extend_from_slice(word);
+            idx.push(0);
+        }
+        idx.extend_from_slice(&kb_comp.to_be_bytes());
+        idx.extend_from_slice(&kb_plain.to_be_bytes());
+        idx
+    }
+
+    #[test]
+    fn rejects_oversized_key_index_comp_without_allocating() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Minimal 1 KB file claiming 500 MiB compressed key index.
+        let mut small = Vec::new();
+        write_v2_prefix(&mut small);
+        push_v2_key_header(&mut small, 1, 1, 64, 500 * 1024 * 1024, 16);
+        let p_small = tmp.path().join("huge_idx_small.mdx");
+        std::fs::write(&p_small, &small).unwrap();
+        assert!(Mdx::open(&p_small).is_err());
+
+        // Sparse file where file_len > index_comp > MAX_KEY_INDEX + overhead.
+        let bogus_comp = 68 * 1024 * 1024;
+        let mut sparse = Vec::new();
+        write_v2_prefix(&mut sparse);
+        push_v2_key_header(&mut sparse, 1, 1, 64, bogus_comp, 16);
+        let p_sparse = tmp.path().join("huge_idx_sparse.mdx");
+        let f = File::create(&p_sparse).unwrap();
+        std::io::Write::write_all(&mut &f, &sparse).unwrap();
+        f.set_len(sparse.len() as u64 + bogus_comp + 64).unwrap();
+        assert_eq!(
+            Mdx::open(&p_sparse).err(),
+            Some(MdxError::TooLarge("the key index"))
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_record_index_and_block_count_without_allocating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key_idx_plain = minimal_v2_key_index(1, 16, 16);
+        let key_idx_block = wrap_stored_block(&key_idx_plain);
+
+        // Minimal file with bogus 500 MiB record_index_len & 100M num_record_blocks.
+        let mut small = Vec::new();
+        write_v2_prefix(&mut small);
+        push_v2_key_header(
+            &mut small,
+            1,
+            1,
+            key_idx_plain.len() as u64,
+            key_idx_block.len() as u64,
+            16,
+        );
+        small.extend_from_slice(&key_idx_block);
+        small.extend_from_slice(&[0u8; 16]); // key block placeholder
+        for v in [100_000_000u64, 1, 500 * 1024 * 1024, 0] {
+            small.extend_from_slice(&v.to_be_bytes());
+        }
+        let p_small = tmp.path().join("huge_ridx_small.mdx");
+        std::fs::write(&p_small, &small).unwrap();
+        assert!(Mdx::open(&p_small).is_err());
+
+        // Sparse file where record_index_len (65 MiB) fits in file_len but exceeds MAX_RECORD_INDEX.
+        let bogus_ridx = 65 * 1024 * 1024u64;
+        let bogus_blocks = bogus_ridx / 16;
+        let mut sparse = Vec::new();
+        write_v2_prefix(&mut sparse);
+        push_v2_key_header(
+            &mut sparse,
+            1,
+            1,
+            key_idx_plain.len() as u64,
+            key_idx_block.len() as u64,
+            16,
+        );
+        sparse.extend_from_slice(&key_idx_block);
+        sparse.extend_from_slice(&[0u8; 16]);
+        for v in [bogus_blocks, 1, bogus_ridx, 0] {
+            sparse.extend_from_slice(&v.to_be_bytes());
+        }
+        let p_sparse = tmp.path().join("huge_ridx_sparse.mdx");
+        let f = File::create(&p_sparse).unwrap();
+        std::io::Write::write_all(&mut &f, &sparse).unwrap();
+        f.set_len(sparse.len() as u64 + bogus_ridx).unwrap();
+        assert_eq!(
+            Mdx::open(&p_sparse).err(),
+            Some(MdxError::TooLarge("the record index"))
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_compressed_key_and_record_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let huge_comp = 17 * 1024 * 1024u64; // > MAX_COMP_BLOCK
+
+        // Case 1: KeyBlock.comp > MAX_COMP_BLOCK (plain is tiny).
+        let kb_idx_plain = minimal_v2_key_index(1, huge_comp, 16);
+        let kb_idx_block = wrap_stored_block(&kb_idx_plain);
+        let mut kb_file = Vec::new();
+        write_v2_prefix(&mut kb_file);
+        push_v2_key_header(
+            &mut kb_file,
+            1,
+            1,
+            kb_idx_plain.len() as u64,
+            kb_idx_block.len() as u64,
+            huge_comp,
+        );
+        kb_file.extend_from_slice(&kb_idx_block);
+        let p_kb = tmp.path().join("huge_kb_comp.mdx");
+        let f = File::create(&p_kb).unwrap();
+        std::io::Write::write_all(&mut &f, &kb_file).unwrap();
+        f.set_len(kb_file.len() as u64 + huge_comp + 64).unwrap();
+        assert_eq!(
+            Mdx::open(&p_kb).err(),
+            Some(MdxError::TooLarge("a key block"))
+        );
+
+        // Case 2: RecordBlock.comp > MAX_COMP_BLOCK (plain is tiny).
+        let rb_idx_plain = minimal_v2_key_index(1, 16, 16);
+        let rb_idx_block = wrap_stored_block(&rb_idx_plain);
+        let mut rb_file = Vec::new();
+        write_v2_prefix(&mut rb_file);
+        push_v2_key_header(
+            &mut rb_file,
+            1,
+            1,
+            rb_idx_plain.len() as u64,
+            rb_idx_block.len() as u64,
+            16,
+        );
+        rb_file.extend_from_slice(&rb_idx_block);
+        rb_file.extend_from_slice(&[0u8; 16]); // key block
+        for v in [1u64, 1, 16, huge_comp] {
+            rb_file.extend_from_slice(&v.to_be_bytes());
+        }
+        rb_file.extend_from_slice(&huge_comp.to_be_bytes());
+        rb_file.extend_from_slice(&16u64.to_be_bytes());
+        let p_rb = tmp.path().join("huge_rb_comp.mdx");
+        let f = File::create(&p_rb).unwrap();
+        std::io::Write::write_all(&mut &f, &rb_file).unwrap();
+        f.set_len(rb_file.len() as u64 + huge_comp).unwrap();
+        assert_eq!(
+            Mdx::open(&p_rb).err(),
+            Some(MdxError::TooLarge("a record block"))
+        );
     }
 }
