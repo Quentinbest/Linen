@@ -112,9 +112,18 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         loop {
             // D6, item 131: check the opt-out setting before any network request so toggling takes effect without restart.
-            if enabled(setting_of(&app, AUTO_CHECK).as_deref()) {
+            // Fail closed if the store is restoring, poisoned, or unreadable.
+            let auto = match setting_of(&app, AUTO_CHECK) {
+                Ok(v) => enabled(v.as_deref()),
+                Err(()) => false,
+            };
+            if auto {
                 let now = unix_now();
-                let last = setting(&app).and_then(|s| s.parse().ok());
+                let Ok(last_raw) = setting(&app) else {
+                    tokio::time::sleep(TICK).await;
+                    continue;
+                };
+                let last = last_raw.and_then(|s| s.parse().ok());
                 if due(last, now) {
                     let state = app.try_state::<UpdaterState>();
                     let _guard = match state.as_deref().map(UpdaterState::try_begin) {
@@ -140,10 +149,11 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
                         Ok(Checked::CannotInstall(version)) => {
                             set_setting(&app, &now.to_string());
                             // Item 32: say so once per version, with a link to download it.
-                            let announced = setting_of(&app, ANNOUNCED);
-                            if should_announce(announced.as_deref(), &version) {
-                                let _ = app.emit("update-available", &version);
-                                set_setting_of(&app, ANNOUNCED, &version);
+                            if let Ok(announced) = setting_of(&app, ANNOUNCED) {
+                                if should_announce(announced.as_deref(), &version) {
+                                    let _ = app.emit("update-available", &version);
+                                    set_setting_of(&app, ANNOUNCED, &version);
+                                }
                             }
                         }
                         // Offline, or a server error: tried again at the next tick, not in a day.
@@ -160,6 +170,12 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 #[tauri::command]
 pub async fn updater_check_now<R: Runtime>(app: AppHandle<R>) -> UpdateCheckStatus {
     if cfg!(debug_assertions) || cfg!(feature = "spikes") {
+        return UpdateCheckStatus::Unavailable { message: None };
+    }
+    if app
+        .try_state::<AppState>()
+        .is_some_and(|s| s.is_restoring())
+    {
         return UpdateCheckStatus::Unavailable { message: None };
     }
     let state = app.try_state::<UpdaterState>();
@@ -287,7 +303,7 @@ pub fn open_release_page(version: String) -> Result<(), String> {
     crate::native::open_external(format!("{RELEASES}{version}"))
 }
 
-fn setting<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
+fn setting<R: Runtime>(app: &AppHandle<R>) -> Result<Option<String>, ()> {
     setting_of(app, SETTING)
 }
 
@@ -295,14 +311,20 @@ fn set_setting<R: Runtime>(app: &AppHandle<R>, value: &str) {
     set_setting_of(app, SETTING, value)
 }
 
-fn setting_of<R: Runtime>(app: &AppHandle<R>, key: &str) -> Option<String> {
-    let state = app.try_state::<AppState>()?;
-    let store = state.store.lock().ok()?;
-    store.setting(key).ok().flatten()
+fn setting_of<R: Runtime>(app: &AppHandle<R>, key: &str) -> Result<Option<String>, ()> {
+    let state = app.try_state::<AppState>().ok_or(())?;
+    if state.is_restoring() {
+        return Err(());
+    }
+    let store = state.store.lock().map_err(|_| ())?;
+    store.setting(key).map_err(|_| ())
 }
 
 fn set_setting_of<R: Runtime>(app: &AppHandle<R>, key: &str, value: &str) {
     if let Some(state) = app.try_state::<AppState>() {
+        if state.is_restoring() {
+            return;
+        }
         if let Ok(mut store) = state.store.lock() {
             let _ = store.set_setting(key, value);
         }
