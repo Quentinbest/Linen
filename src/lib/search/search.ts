@@ -32,6 +32,7 @@ export interface Snippet {
 export interface ChapterResults {
   index: number
   matches: Match[]
+  truncated?: boolean
 }
 
 export interface ParsedQuery {
@@ -55,6 +56,8 @@ export const INVALID_PATTERN = 'invalid-pattern'
 export const MIN_QUERY_LENGTH = 2
 export const MIN_QUERY_LENGTH_CJK = 1
 export const SNIPPET_LENGTH = 90
+/** Cap matches per chapter so searching a common letter cannot stall the worker or UI (item 39). */
+export const MAX_CHAPTER_MATCHES = 500
 
 export function indexChapter({ index, text }: ChapterText): IndexedChapter {
   return {
@@ -120,11 +123,21 @@ export function searchOrder<T extends { index: number }>(chapters: T[], current:
   return at <= 0 ? sorted : [...sorted.slice(at), ...sorted.slice(0, at)]
 }
 
-export function searchChapter(chapter: IndexedChapter, query: ParsedQuery): ChapterResults {
+export function searchChapter(
+  chapter: IndexedChapter,
+  query: ParsedQuery,
+  limit = MAX_CHAPTER_MATCHES,
+): ChapterResults {
   const { text, map } = query.exact ? chapter.literal : chapter.folded
+  const cap = Math.max(0, Math.min(limit, MAX_CHAPTER_MATCHES))
   const matches: Match[] = []
-  const found = (at: number, length: number) => {
-    if (query.wholeWord && !atWordBoundaries(text, at, at + length)) return
+  let truncated = false
+  const found = (at: number, length: number): boolean => {
+    if (query.wholeWord && !atWordBoundaries(text, at, at + length)) return true
+    if (matches.length >= cap) {
+      truncated = true
+      return false
+    }
     const start = map[at]
     // End where the next original cluster starts, so trailing combining marks
     // and whole ligatures are included. map[text.length] is the original length.
@@ -133,20 +146,23 @@ export function searchChapter(chapter: IndexedChapter, query: ParsedQuery): Chap
     while (next < text.length && map[next] === last) next++
     const end = map[next]
     matches.push({ start, end, snippet: snippet(chapter.original, start, end) })
+    return true
   }
   if (query.pattern) {
     const re = new RegExp(query.pattern.source, query.pattern.flags)
-    for (const m of text.matchAll(re)) if (m[0].length) found(m.index, m[0].length)
-    return { index: chapter.index, matches }
+    for (const m of text.matchAll(re)) {
+      if (m[0].length && !found(m.index, m[0].length)) break
+    }
+    return { index: chapter.index, matches, ...(truncated ? { truncated: true } : {}) }
   }
   let from = 0
   for (;;) {
     const at = text.indexOf(query.needle, from)
     if (at < 0) break
-    found(at, query.needle.length)
+    if (!found(at, query.needle.length)) break
     from = at + query.needle.length
   }
-  return { index: chapter.index, matches }
+  return { index: chapter.index, matches, ...(truncated ? { truncated: true } : {}) }
 }
 
 /** Search chapters in F3 order, yielding each chapter's results as soon as it is scanned. */

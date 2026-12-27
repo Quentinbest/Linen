@@ -17,7 +17,10 @@ const send = (events: SearchEvent[]) => {
 
 self.onmessage = (e: MessageEvent<SearchRequest>) => {
   const msg = e.data
-  if (msg.type === 'add') send(session.add(msg.chapters))
-  else if (msg.type === 'search') send(session.search(msg.id, msg.query, msg.order, msg.options))
+  if (msg.type === 'add') {
+    const indices = session.index(msg.chapters)
+    if (indices.length) postMessage([{ type: 'indexed', indices }])
+    send(session.flush())
+  } else if (msg.type === 'search') send(session.search(msg.id, msg.query, msg.order, msg.options))
   else session.cancel()
 }

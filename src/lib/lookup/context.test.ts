@@ -156,6 +156,29 @@ describe('LK5 selection context', () => {
     ).toBe('漢字を読む。')
   })
 
+  it('snaps Lookup selections whose endpoints fall inside ruby <rt> to the base text', () => {
+    const d = doc('<p>これは<ruby>漢字<rt>かんじ</rt></ruby>を読む。</p>')
+    const rtText = d.querySelector('rt')!.firstChild!
+    const afterText = d.querySelector('p')!.lastChild!
+
+    // Selection entirely inside <rt> does not collapse to start === end.
+    const insideRt = d.createRange()
+    insideRt.setStart(rtText, 0)
+    insideRt.setEnd(rtText, 3)
+    const c1 = selectionContext(insideRt, { lang: 'ja' })!
+    expect(c1).not.toBeNull()
+    expect(c1.sentence).toBe('これは漢字を読む。')
+    expect(c1.sentence.slice(c1.selection.start, c1.selection.end)).toBe('漢字')
+
+    // Selection starting in <rt> and ending after ruby keeps the base text.
+    const fromRt = d.createRange()
+    fromRt.setStart(rtText, 1)
+    fromRt.setEnd(afterText, 2)
+    const c2 = selectionContext(fromRt, { lang: 'ja' })!
+    expect(c2).not.toBeNull()
+    expect(c2.sentence.slice(c2.selection.start, c2.selection.end)).toBe('漢字を読')
+  })
+
   it('skips the whitespace of indented markup between blocks', () => {
     const c = ctx(
       '<p>A bitter cold morning.</p>\n\t\t\t\n<p>Seeing the window, he went.</p>',
