@@ -54,11 +54,15 @@ describe('BookSearch ReDoS watchdog and worker respawn', () => {
           if (state.terminated) return
           state.received.push(msg)
           if (msg.type === 'add') {
-            const events = state.session.add(msg.chapters)
-            if (events.length)
-              queueMicrotask(() =>
-                worker.onmessage?.({ data: events } as MessageEvent<SearchEvent[]>),
-              )
+            const indices = state.session.index(msg.chapters)
+            const events = state.session.flush()
+            queueMicrotask(() => {
+              if (!state.terminated) {
+                worker.onmessage?.({
+                  data: [{ type: 'indexed', indices }, ...events],
+                } as MessageEvent<SearchEvent[]>)
+              }
+            })
             return
           }
           if (msg.type === 'cancel') {
@@ -335,7 +339,12 @@ describe('BookSearch ReDoS watchdog and worker respawn', () => {
       const chapters = new Map()
       parentPort.on('message', (msg) => {
         if (msg.type === 'add') {
-          for (const c of msg.chapters) chapters.set(c.index, c.text)
+          const indices = []
+          for (const c of msg.chapters) {
+            chapters.set(c.index, c.text)
+            indices.push(c.index)
+          }
+          parentPort.postMessage([{ type: 'indexed', indices }])
           return
         }
         if (msg.type !== 'search') return
@@ -510,6 +519,73 @@ describe('BookSearch ReDoS watchdog and worker respawn', () => {
       })
       expect(events.filter((e) => e.type === 'chapter')).toHaveLength(1)
       expect(events.at(-1)).toMatchObject({ type: 'done', searched: 1, total: 1 })
+    } finally {
+      search.close()
+    }
+  })
+
+  it('waits for worker indexing confirmation before arming the regex watchdog', async () => {
+    vi.spyOn(ipc, 'searchTextGet').mockResolvedValue([[0, 'Call me Ishmael.']])
+    vi.spyOn(ipc, 'searchTextPut').mockResolvedValue(undefined)
+
+    let terminated = false
+    const createWorker = (): SearchWorker => {
+      const session = new SearchSession()
+      const worker: SearchWorker = {
+        onmessage: null,
+        postMessage(msg: SearchRequest) {
+          if (terminated) return
+          if (msg.type === 'add') {
+            // Simulate heavy CJK normalization in the worker taking 90 ms (> 40 ms watchdogMs).
+            setTimeout(() => {
+              if (terminated) return
+              const indices = session.index(msg.chapters)
+              const events = session.flush()
+              worker.onmessage?.({
+                data: [{ type: 'indexed', indices }, ...events],
+              } as MessageEvent<SearchEvent[]>)
+            }, 90)
+            return
+          }
+          if (msg.type === 'search') {
+            const events = session.search(msg.id, msg.query, msg.order, msg.options)
+            if (events.length) {
+              queueMicrotask(() => {
+                if (!terminated) {
+                  worker.onmessage?.({ data: events } as MessageEvent<SearchEvent[]>)
+                }
+              })
+            }
+          }
+        },
+        terminate() {
+          terminated = true
+        },
+      }
+      return worker
+    }
+
+    const search = new BookSearch('slow-index-book', makeBook(['']), {
+      watchdogMs: 40,
+      createWorker,
+    })
+
+    try {
+      const events: SearchEvent[] = []
+      await new Promise<void>((resolve) => {
+        search.search(
+          'Ish\\w+',
+          0,
+          (batch) => {
+            events.push(...batch)
+            if (batch.some((e) => e.type === 'done')) resolve()
+          },
+          { regex: true },
+        )
+      })
+      expect(terminated).toBe(false)
+      expect(events.filter((e) => e.type === 'chapter')).toHaveLength(1)
+      expect(events.at(-1)).toEqual({ type: 'done', id: 1, searched: 1, total: 1 })
     } finally {
       search.close()
     }

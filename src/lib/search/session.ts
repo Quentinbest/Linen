@@ -20,6 +20,7 @@ import {
 export const MAX_BOOK_MATCHES = 2_000
 
 export type SearchEvent =
+  | { type: 'indexed'; indices: number[] }
   | { type: 'chapter'; id: number; index: number; matches: Match[]; truncated?: boolean }
   | { type: 'progress'; id: number; searched: number; total: number }
   | {
@@ -51,10 +52,25 @@ export class SearchSession {
     return this.#chapters.size
   }
 
+  /** Normalise and store chapters without scanning yet; returns their section indices. */
+  index(chapters: ChapterText[]): number[] {
+    const indices: number[] = []
+    for (const c of chapters) {
+      this.#chapters.set(c.index, indexChapter(c))
+      indices.push(c.index)
+    }
+    return indices
+  }
+
+  /** Advance any running search over newly indexed chapters. */
+  flush(): SearchEvent[] {
+    return this.#advance()
+  }
+
   /** Index chapters; a running search scans the ones it is waiting for. */
   add(chapters: ChapterText[]): SearchEvent[] {
-    for (const c of chapters) this.#chapters.set(c.index, indexChapter(c))
-    return this.#advance()
+    this.index(chapters)
+    return this.flush()
   }
 
   /**

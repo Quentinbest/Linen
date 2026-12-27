@@ -47,6 +47,8 @@ export class BookSearch {
   #worker!: SearchWorker
   #sections: number[]
   #cache = new Map<number, string>()
+  /** Chapter indices the current worker has finished normalizing and indexing. */
+  #indexed = new Set<number>()
   #building: Promise<void> | null = null
   #handler: ((events: SearchEvent[]) => void) | null = null
   #nextId = 1
@@ -99,7 +101,7 @@ export class BookSearch {
     this.#active = active
 
     this.#handler = (events) => {
-      const mine = events.filter((e) => e.id === id)
+      const mine = events.filter((e) => e.type !== 'indexed' && e.id === id)
       if (!mine.length) return
       const t = Math.round(performance.now() - this.#started)
       this.timings.first ||= t
@@ -153,7 +155,19 @@ export class BookSearch {
   #spawnWorker() {
     const worker = this.#createWorker()
     worker.onmessage = (e: MessageEvent<SearchEvent[]>) => {
-      if (worker === this.#worker) this.#handler?.(e.data)
+      if (worker !== this.#worker) return
+      let indexedChanged = false
+      const forward: SearchEvent[] = []
+      for (const ev of e.data) {
+        if (ev.type === 'indexed') {
+          for (const idx of ev.indices) this.#indexed.add(idx)
+          indexedChanged = true
+        } else {
+          forward.push(ev)
+        }
+      }
+      if (indexedChanged) this.#syncWatchdog()
+      if (forward.length) this.#handler?.(forward)
     }
     this.#worker = worker
   }
@@ -161,6 +175,7 @@ export class BookSearch {
   /** Terminate a wedged worker, spawn a fresh one, and replay cached chapters into it. */
   #respawn() {
     this.#worker.terminate()
+    this.#indexed.clear()
     if (this.#closed) return
     this.#spawnWorker()
     if (this.#cache.size) {
@@ -170,10 +185,11 @@ export class BookSearch {
   }
 
   /**
-   * Arm the ReDoS watchdog only for regex queries AND only when the next chapter the
-   * worker needs to scan is already cached and posted to it. Main-thread extraction
-   * latency for not-yet-extracted chapters therefore never triggers false timeouts,
-   * while a worker wedged on an already-delivered chapter still dies within watchdogMs.
+   * Arm the ReDoS watchdog only for regex queries AND only once the current worker
+   * has confirmed it finished normalizing/indexing the next chapter (`#indexed`).
+   * Main-thread extraction and heavy worker-side indexing (e.g. large CJK batches)
+   * therefore never trigger false timeouts, while a worker wedged in regex execution
+   * still dies within watchdogMs.
    */
   #syncWatchdog() {
     const active = this.#active
@@ -182,7 +198,7 @@ export class BookSearch {
       return
     }
     const nextChapter = active.order[active.searched]
-    if (nextChapter === undefined || !this.#cache.has(nextChapter)) {
+    if (nextChapter === undefined || !this.#indexed.has(nextChapter)) {
       this.#clearWatchdog()
       return
     }
