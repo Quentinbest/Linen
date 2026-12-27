@@ -54,7 +54,8 @@ if [ "$SPIKE" = "r" ] && [ -z "$ONLY" ] && [ "${LINEN_LOCALE:-en}" = "en" ] &&
     exit 0
   fi
   # R4 / WF8: bind the receipt commit to the executable that actually ran.
-  if ! strings src-tauri/target/release/linen 2>/dev/null | grep -Fq "LINEN_BUILD_COMMIT=${COMMIT}"; then
+  # Drain strings output with `grep -F ... >/dev/null` (not `-q`) so pipefail never trips on SIGPIPE.
+  if ! strings src-tauri/target/release/linen 2>/dev/null | grep -F "LINEN_BUILD_COMMIT=${COMMIT}" >/dev/null; then
     rm -f "$RECEIPT_PATH"
     echo "e2e.sh: src-tauri/target/release/linen was not built from HEAD (${COMMIT}); rebuild before issuing a receipt" >&2
     exit 0
