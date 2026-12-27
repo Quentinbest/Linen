@@ -92,9 +92,15 @@ export function showChunk(doc: Document, c: Chunks, k: number) {
   c.current = k
 }
 
+const ELEMENT_NODE = 1
+
+function isElementNode(node: Node | null | undefined): node is Element {
+  return node?.nodeType === ELEMENT_NODE
+}
+
 /** The chunk holding `node` (the chunk of the nearest block at or before it). */
 export function chunkOf(c: Chunks, node: Node | null): number {
-  let el: Element | null = node instanceof Element ? node : (node?.parentElement ?? null)
+  let el: Element | null = isElementNode(node) ? node : (node?.parentElement ?? null)
   let block: Element | null = null
   while (el) {
     if (c.indexOf.has(el)) block = el
