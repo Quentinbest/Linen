@@ -45,7 +45,13 @@ export interface BookInfo {
 export type ImportOutcome =
   | { kind: 'imported'; book_id: string; title: string; damaged: number }
   | { kind: 'alreadyInLibrary'; book_id: string }
-  | { kind: 'replaced'; book_id: string; title: string; damaged: number }
+  | {
+      kind: 'replaced'
+      book_id: string
+      title: string
+      damaged: number
+      content_hash: string
+    }
   | {
       kind: 'rejected'
       /** L-1: worded by `t.import.reasons[code]`; `reason` is the core's English text. */
@@ -76,9 +82,16 @@ export function isCommandError(e: unknown): e is CommandError {
 export const ipc = {
   libraryList: () => invoke<Book[]>('library_list'),
   libraryImport: (paths: string[]) => invoke<ImportResult[]>('library_import', { paths }),
-  libraryReplaceUndo: (bookId: string) => invoke<Book>('library_replace_undo', { bookId }),
-  libraryReplaceKeepBoth: (bookId: string) =>
-    invoke<KeepBothResult>('library_replace_keep_both', { bookId }),
+  libraryReplaceUndo: (bookId: string, expectedContentHash?: string | null) =>
+    invoke<Book>('library_replace_undo', {
+      bookId,
+      expectedContentHash: expectedContentHash ?? null,
+    }),
+  libraryReplaceKeepBoth: (bookId: string, expectedContentHash?: string | null) =>
+    invoke<KeepBothResult>('library_replace_keep_both', {
+      bookId,
+      expectedContentHash: expectedContentHash ?? null,
+    }),
   /** The book file for the reader (library files only). */
   bookBytes: (bookId: string) => invoke<ArrayBuffer>('book_bytes', { bookId }),
   bookDamage: (bookId: string) => invoke<string[]>('book_damage', { bookId }),

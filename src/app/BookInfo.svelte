@@ -11,8 +11,8 @@
   let {
     book,
     onclose,
-    onrestored,
-  }: { book: Book | null; onclose: () => void; onrestored?: () => Promise<void> } = $props()
+    onrestore,
+  }: { book: Book | null; onclose: () => void; onrestore: (book: Book) => Promise<void> } = $props()
 
   let info = $state<BookInfo | null>(null)
   let restoring = $state(false)
@@ -36,8 +36,7 @@
     restoring = true
     restoreError = null
     try {
-      await ipc.libraryReplaceUndo(book.id)
-      await onrestored?.()
+      await onrestore(book)
       onclose()
     } catch (e) {
       restoreError = t.info.restoreFailed(isCommandError(e) ? e.message : String(e))

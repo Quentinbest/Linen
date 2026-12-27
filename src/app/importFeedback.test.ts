@@ -62,31 +62,52 @@ describe('import messages', () => {
     const messages = importMessages([
       {
         path: '/x/clean-v2.epub',
-        outcome: { kind: 'replaced', book_id: 'b1', title: 'Moby-Dick', damaged: 0 },
+        outcome: {
+          kind: 'replaced',
+          book_id: 'b1',
+          title: 'Moby-Dick',
+          damaged: 0,
+          content_hash: 'h1',
+        },
       },
       {
         path: '/x/damaged-one.epub',
-        outcome: { kind: 'replaced', book_id: 'b2', title: 'Dune', damaged: 1 },
+        outcome: {
+          kind: 'replaced',
+          book_id: 'b2',
+          title: 'Dune',
+          damaged: 1,
+          content_hash: 'h2',
+        },
       },
       {
         path: '/x/damaged-many.epub',
-        outcome: { kind: 'replaced', book_id: 'b3', title: 'Ulysses', damaged: 3 },
+        outcome: {
+          kind: 'replaced',
+          book_id: 'b3',
+          title: 'Ulysses',
+          damaged: 3,
+          content_hash: 'h3',
+        },
       },
     ])
     expect(messages).toEqual([
       {
         text: '“Moby-Dick” was updated from a newer file',
         bookId: 'b1',
+        expectedHash: 'h1',
         replaced: true,
       },
       {
         text: '“Dune” was updated from a newer file · 1 damaged chapter',
         bookId: 'b2',
+        expectedHash: 'h2',
         replaced: true,
       },
       {
         text: '“Ulysses” was updated from a newer file · 3 damaged chapters',
         bookId: 'b3',
+        expectedHash: 'h3',
         replaced: true,
       },
     ])

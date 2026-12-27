@@ -80,7 +80,8 @@ impl From<crate::import::ImportError> for CommandError {
             crate::import::ImportError::Io(io) => CommandError::SaveFailed {
                 message: io.to_string(),
             },
-            crate::import::ImportError::NotFound(message) => CommandError::Failed { message },
+            crate::import::ImportError::NotFound(message)
+            | crate::import::ImportError::Conflict(message) => CommandError::Failed { message },
         }
     }
 }
@@ -209,24 +210,32 @@ pub fn library_import(state: State<AppState>, paths: Vec<String>) -> CmdResult<V
     import_paths(&state, &paths)
 }
 
-fn replace_undo_inner(state: &AppState, book_id: &str) -> CmdResult<BookRow> {
+fn replace_undo_inner(
+    state: &AppState,
+    book_id: &str,
+    expected_content_hash: Option<&str>,
+) -> CmdResult<BookRow> {
     // Lock ordering: always acquire `open_book` before `store`.
     let mut open = state.open_book.lock().unwrap();
     let mut store = state.store.lock().unwrap();
     state.ensure_not_restoring()?;
-    let restored = undo_replacement(&mut store, &state.library, book_id)?;
+    let restored = undo_replacement(&mut store, &state.library, book_id, expected_content_hash)?;
     if open.as_ref().is_some_and(|(id, _)| id == book_id) {
         *open = None;
     }
     Ok(restored)
 }
 
-fn replace_keep_both_inner(state: &AppState, book_id: &str) -> CmdResult<KeepBothResult> {
+fn replace_keep_both_inner(
+    state: &AppState,
+    book_id: &str,
+    expected_content_hash: Option<&str>,
+) -> CmdResult<KeepBothResult> {
     // Lock ordering: always acquire `open_book` before `store`.
     let mut open = state.open_book.lock().unwrap();
     let mut store = state.store.lock().unwrap();
     state.ensure_not_restoring()?;
-    let kept = keep_both_replacement(&mut store, &state.library, book_id)?;
+    let kept = keep_both_replacement(&mut store, &state.library, book_id, expected_content_hash)?;
     if open.as_ref().is_some_and(|(id, _)| id == book_id) {
         *open = None;
     }
@@ -235,8 +244,12 @@ fn replace_keep_both_inner(state: &AppState, book_id: &str) -> CmdResult<KeepBot
 
 /// B3, item 130(a): restore the prior edition saved for `book_id`.
 #[tauri::command]
-pub fn library_replace_undo(state: State<AppState>, book_id: String) -> CmdResult<BookRow> {
-    replace_undo_inner(&state, &book_id)
+pub fn library_replace_undo(
+    state: State<AppState>,
+    book_id: String,
+    expected_content_hash: Option<String>,
+) -> CmdResult<BookRow> {
+    replace_undo_inner(&state, &book_id, expected_content_hash.as_deref())
 }
 
 /// B3, item 130(a): split a replacement snapshot into two books, keeping original
@@ -245,8 +258,9 @@ pub fn library_replace_undo(state: State<AppState>, book_id: String) -> CmdResul
 pub fn library_replace_keep_both(
     state: State<AppState>,
     book_id: String,
+    expected_content_hash: Option<String>,
 ) -> CmdResult<KeepBothResult> {
-    replace_keep_both_inner(&state, &book_id)
+    replace_keep_both_inner(&state, &book_id, expected_content_hash.as_deref())
 }
 
 /// The book file inside the library, or an error for anything outside it.
@@ -1500,7 +1514,7 @@ mod tests {
             backup_op: Mutex::new(()),
         };
         // Non-matching open book stays open.
-        replace_undo_inner(&state, "b1").unwrap();
+        replace_undo_inner(&state, "b1", Some("h2")).unwrap();
         assert_eq!(
             state
                 .open_book
@@ -1514,13 +1528,13 @@ mod tests {
         make_zip(&v2);
         seed(&state.store.lock().unwrap());
         *state.open_book.lock().unwrap() = Some(("b1".into(), open_archive(&v2)));
-        replace_undo_inner(&state, "b1").unwrap();
+        replace_undo_inner(&state, "b1", Some("h2")).unwrap();
         assert!(state.open_book.lock().unwrap().is_none());
 
         make_zip(&v2);
         seed(&state.store.lock().unwrap());
         *state.open_book.lock().unwrap() = Some(("b1".into(), open_archive(&v2)));
-        replace_keep_both_inner(&state, "b1").unwrap();
+        replace_keep_both_inner(&state, "b1", Some("h2")).unwrap();
         assert!(state.open_book.lock().unwrap().is_none());
     }
 

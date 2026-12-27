@@ -890,6 +890,30 @@ impl Store {
         snapshot: &ReplacementSnapshot,
     ) -> Result<()> {
         let b = &snapshot.book;
+        if b.id != snapshot.book_id {
+            return Err(StoreError::InvalidSnapshot(format!(
+                "book id mismatch: row has {}, snapshot has {}",
+                snapshot.book_id, b.id
+            )));
+        }
+        if b.content_hash != snapshot.prior_hash {
+            return Err(StoreError::InvalidSnapshot(format!(
+                "content hash mismatch for {}",
+                snapshot.book_id
+            )));
+        }
+        if b.file_path != snapshot.prior_file_path {
+            return Err(StoreError::InvalidSnapshot(format!(
+                "file path mismatch for {}",
+                snapshot.book_id
+            )));
+        }
+        if b.cover_path != snapshot.prior_cover_path {
+            return Err(StoreError::InvalidSnapshot(format!(
+                "cover path mismatch for {}",
+                snapshot.book_id
+            )));
+        }
         tx.execute(
             "UPDATE books SET content_hash = ?2, package_identifier = ?3, file_path = ?4,
                  title = ?5, title_source = ?6, authors = ?7, language = ?8, page_direction = ?9,
@@ -1643,6 +1667,83 @@ mod tests {
             Store::open(&path),
             Err(StoreError::TooNew(999, _))
         ));
+    }
+
+    #[test]
+    fn restore_snapshot_rejects_mismatched_identity_fields() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO books (id, content_hash, file_path, title, title_source, added_at)
+                 VALUES ('b1', 'h2', '/lib/v2.epub', 'Book', 'package', 2)",
+                [],
+            )
+            .unwrap();
+        let valid = ReplacementSnapshot {
+            book_id: "b1".into(),
+            prior_hash: "h1".into(),
+            prior_file_path: "/lib/v1.epub".into(),
+            prior_cover_path: Some("/lib/v1.png".into()),
+            book: BookSnapshot {
+                id: "b1".into(),
+                content_hash: "h1".into(),
+                package_identifier: None,
+                file_path: "/lib/v1.epub".into(),
+                title: "Book".into(),
+                title_source: "package".into(),
+                authors: "[]".into(),
+                language: None,
+                page_direction: "default".into(),
+                writing_mode: None,
+                layout: "reflowable".into(),
+                has_page_list: 0,
+                a11y_metadata: "[]".into(),
+                cover_path: Some("/lib/v1.png".into()),
+                generated_cover_tint: None,
+                added_at: 1,
+                opened_at: None,
+                finished_at: None,
+                replaced_at: None,
+                removed_at: None,
+            },
+            position: None,
+            damage: vec![],
+            annotations: vec![],
+            replaced_at: 10,
+        };
+        {
+            let tx = store.conn_mut().transaction().unwrap();
+            Store::write_replacement_in_tx(&tx, &valid).unwrap();
+            tx.commit().unwrap();
+        }
+        let mut bad_id = valid.clone();
+        bad_id.book.id = "other".into();
+        let mut bad_hash = valid.clone();
+        bad_hash.book.content_hash = "tampered".into();
+        let mut bad_file = valid.clone();
+        bad_file.book.file_path = "/lib/other.epub".into();
+        let mut bad_cover = valid.clone();
+        bad_cover.book.cover_path = Some("/lib/other.png".into());
+
+        for (label, snap) in [
+            ("id", bad_id),
+            ("hash", bad_hash),
+            ("file", bad_file),
+            ("cover", bad_cover),
+        ] {
+            let tx = store.conn_mut().transaction().unwrap();
+            assert!(
+                matches!(
+                    Store::restore_snapshot_in_tx(&tx, &snap),
+                    Err(StoreError::InvalidSnapshot(_))
+                ),
+                "expected InvalidSnapshot for mismatched {label}"
+            );
+            drop(tx);
+            assert_eq!(store.book("b1").unwrap().unwrap().content_hash, "h2");
+            assert!(store.replacement_snapshot("b1").unwrap().is_some());
+        }
     }
 }
 

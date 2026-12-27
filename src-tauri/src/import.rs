@@ -34,6 +34,7 @@ pub enum ImportOutcome {
         book_id: String,
         title: String,
         damaged: usize,
+        content_hash: String,
     },
     /// Not imported. The UI words `code` with `args` (L-1); `reason` is the English
     /// text, for logs.
@@ -62,6 +63,8 @@ pub enum ImportError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
 }
 
 pub struct Library {
@@ -352,6 +355,7 @@ pub fn import_book(
             book_id,
             title,
             damaged,
+            content_hash: hash,
         }
     } else {
         ImportOutcome::Imported {
@@ -402,11 +406,13 @@ pub fn delete_unreferenced_files(
 }
 
 /// B3, item 130(a): restore the saved prior edition onto `book_id` in one transaction
-/// and delete the discarded new edition's files once unreferenced.
+/// and delete the discarded new edition's files once unreferenced. When
+/// `expected_content_hash` is set, refuses cleanly if a later replacement changed the book.
 pub fn undo_replacement(
     store: &mut Store,
     lib: &Library,
     book_id: &str,
+    expected_content_hash: Option<&str>,
 ) -> Result<BookRow, ImportError> {
     let snapshot = store
         .replacement_snapshot(book_id)?
@@ -417,11 +423,17 @@ pub fn undo_replacement(
         ));
     }
     let tx = store.conn_mut().transaction()?;
-    let (discarded_file, discarded_cover): (String, Option<String>) = tx.query_row(
-        "SELECT file_path, cover_path FROM books WHERE id = ?1",
-        [book_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (current_hash, discarded_file, discarded_cover): (String, String, Option<String>) = tx
+        .query_row(
+            "SELECT content_hash, file_path, cover_path FROM books WHERE id = ?1",
+            [book_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+    if expected_content_hash.is_some_and(|expected| current_hash != expected) {
+        return Err(ImportError::Conflict(
+            "the book has changed since this update".into(),
+        ));
+    }
     Store::restore_snapshot_in_tx(&tx, &snapshot)?;
     tx.commit()?;
     delete_unreferenced_files(store, lib, [(Some(discarded_file), discarded_cover)]);
@@ -433,10 +445,12 @@ pub fn undo_replacement(
 /// B3, item 130(a): keep both editions as distinct books. The original `book_id` gets
 /// back its prior edition and 100% of its pre-reanchor annotations; the newly imported
 /// edition moves to a fresh `new_book_id` with any new-edition-only annotations and state.
+/// When `expected_content_hash` is set, refuses cleanly if a later replacement changed the book.
 pub fn keep_both_replacement(
     store: &mut Store,
     lib: &Library,
     book_id: &str,
+    expected_content_hash: Option<&str>,
 ) -> Result<KeepBothResult, ImportError> {
     let snapshot = store
         .replacement_snapshot(book_id)?
@@ -449,6 +463,11 @@ pub fn keep_both_replacement(
     let new_book_id = uuid::Uuid::new_v4().to_string();
     let tx = store.conn_mut().transaction()?;
     let current_book = read_book_snapshot(&tx, book_id)?;
+    if expected_content_hash.is_some_and(|expected| current_book.content_hash != expected) {
+        return Err(ImportError::Conflict(
+            "the book has changed since this update".into(),
+        ));
+    }
     if lib.book_file(&current_book.file_path).is_none() {
         return Err(ImportError::NotFound(
             "the updated edition file is missing from the library".into(),
@@ -1087,7 +1106,8 @@ mod tests {
             )
             .unwrap();
 
-        let restored = undo_replacement(&mut store, &lib, &book_id).unwrap();
+        let restored =
+            undo_replacement(&mut store, &lib, &book_id, Some(&v2.content_hash)).unwrap();
         assert!(!restored.has_replacement);
         assert_eq!(restored.content_hash, orig.content_hash);
         assert_eq!(restored.file_path, orig.file_path);
@@ -1177,7 +1197,7 @@ mod tests {
         // If v2 disappears on disk, Undo fails cleanly and leaves v3 untouched.
         std::fs::remove_file(&v2_file).unwrap();
         assert!(matches!(
-            undo_replacement(&mut store, &lib, &book_id),
+            undo_replacement(&mut store, &lib, &book_id, None),
             Err(ImportError::NotFound(_))
         ));
         assert_eq!(
@@ -1263,7 +1283,7 @@ mod tests {
             )
             .unwrap();
 
-        let kept = keep_both_replacement(&mut store, &lib, &book_id).unwrap();
+        let kept = keep_both_replacement(&mut store, &lib, &book_id, Some(&v2_hash)).unwrap();
         assert_eq!(kept.original_book_id, book_id);
         assert_ne!(kept.original_book_id, kept.new_book_id);
 
@@ -1289,6 +1309,56 @@ mod tests {
         assert_eq!(new_anns.len(), 1);
         assert_eq!(new_anns[0].id, "new-1");
         assert_eq!(new_anns[0].anchored_content_hash, v2_hash);
+    }
+
+    #[test]
+    fn stale_expected_content_hash_rejects_undo_and_keep_both_without_changes() {
+        let (dir, mut store, lib) = setup();
+        let v1_src = dir.path().join("v1.epub");
+        let v2_src = dir.path().join("v2.epub");
+        let v3_src = dir.path().join("v3.epub");
+        write_test_epub(&v1_src, "urn:uuid:moby-stale", "Moby-Dick", "v1", b"cov1");
+        write_test_epub(&v2_src, "urn:uuid:moby-stale", "Moby-Dick", "v2", b"cov2");
+        write_test_epub(&v3_src, "urn:uuid:moby-stale", "Moby-Dick", "v3", b"cov3");
+
+        let ImportOutcome::Imported { book_id, .. } =
+            import_book(&mut store, &lib, &v1_src).unwrap()
+        else {
+            panic!()
+        };
+        let ImportOutcome::Replaced {
+            content_hash: v2_hash,
+            ..
+        } = import_book(&mut store, &lib, &v2_src).unwrap()
+        else {
+            panic!()
+        };
+        let ImportOutcome::Replaced {
+            content_hash: v3_hash,
+            ..
+        } = import_book(&mut store, &lib, &v3_src).unwrap()
+        else {
+            panic!()
+        };
+        assert_ne!(v2_hash, v3_hash);
+        let v3_file = PathBuf::from(store.book(&book_id).unwrap().unwrap().file_path);
+        let snap_before = store.replacement_snapshot(&book_id).unwrap().unwrap();
+
+        assert!(matches!(
+            undo_replacement(&mut store, &lib, &book_id, Some(&v2_hash)),
+            Err(ImportError::Conflict(_))
+        ));
+        assert!(matches!(
+            keep_both_replacement(&mut store, &lib, &book_id, Some(&v2_hash)),
+            Err(ImportError::Conflict(_))
+        ));
+        assert_eq!(store.books().unwrap().len(), 1);
+        assert_eq!(store.book(&book_id).unwrap().unwrap().content_hash, v3_hash);
+        assert!(v3_file.exists());
+        assert_eq!(
+            store.replacement_snapshot(&book_id).unwrap().unwrap(),
+            snap_before
+        );
     }
 
     #[test]

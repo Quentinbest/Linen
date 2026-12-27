@@ -50,6 +50,15 @@ export class WriteQueue {
     return this.#flush()
   }
 
+  /** Drop any queued write for `key` (e.g. a discarded edition's position after Undo). */
+  discardKey(key: string) {
+    this.#pending = this.#pending.filter((p) => p.key !== key)
+    if (!this.#pending.length) {
+      this.#failed = false
+      this.#recovered()
+    }
+  }
+
   /** Resolves when nothing is being written (pending failed writes stay pending). */
   idle(): Promise<void> {
     return this.#flushing ?? Promise.resolve()

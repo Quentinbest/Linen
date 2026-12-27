@@ -13,6 +13,7 @@ function reasonText(code: string, args: string[], fallback: string): string {
 export interface ImportMessage extends MessageInput {
   /** B3, item 130(a): set for replaced books so the UI can attach Keep both and Undo. */
   bookId?: string
+  expectedHash?: string
   replaced?: boolean
 }
 
@@ -34,6 +35,7 @@ export function importMessages(results: ImportResult[]): ImportMessage[] {
               ? t.import.replacedDamaged(outcome.title, outcome.damaged)
               : t.import.replaced(outcome.title),
           bookId: outcome.book_id,
+          expectedHash: outcome.content_hash,
           replaced: true,
         })
         break
