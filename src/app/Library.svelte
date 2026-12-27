@@ -348,7 +348,7 @@
     </section>
   {/if}
 </main>
-<BookInfo book={infoFor} onclose={() => (infoFor = null)} />
+<BookInfo book={infoFor} onclose={() => (infoFor = null)} onrestored={onchanged} />
 <DamagedBook
   book={damagedFor}
   onread={readAnyway}

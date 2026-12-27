@@ -3,16 +3,24 @@
   // book's metadata and its EPUB accessibility metadata in plain words.
   import Modal from '../components/Modal.svelte'
   import { t } from '../lib/strings'
-  import { ipc, type Book, type BookInfo } from './ipc'
+  import { ipc, isCommandError, type Book, type BookInfo } from './ipc'
   import BookCover from './BookCover.svelte'
   import { accessibilityLines } from '../lib/library/a11y'
   import { formatDate, formatNumber, languageName } from '../lib/strings/format'
 
-  let { book, onclose }: { book: Book | null; onclose: () => void } = $props()
+  let {
+    book,
+    onclose,
+    onrestored,
+  }: { book: Book | null; onclose: () => void; onrestored?: () => Promise<void> } = $props()
 
   let info = $state<BookInfo | null>(null)
+  let restoring = $state(false)
+  let restoreError = $state<string | null>(null)
   $effect(() => {
     info = null
+    restoring = false
+    restoreError = null
     const id = book?.id
     if (id)
       void ipc
@@ -22,6 +30,21 @@
         })
         .catch(() => {})
   })
+
+  async function restorePrevious() {
+    if (!book || restoring) return
+    restoring = true
+    restoreError = null
+    try {
+      await ipc.libraryReplaceUndo(book.id)
+      await onrestored?.()
+      onclose()
+    } catch (e) {
+      restoreError = t.info.restoreFailed(isCommandError(e) ? e.message : String(e))
+    } finally {
+      restoring = false
+    }
+  }
 
   const size = (bytes: number) =>
     bytes >= 1 << 20
@@ -74,7 +97,18 @@
         <h3>{t.info.description}</h3>
         <p class="description">{info.description}</p>
       {/if}
+      {#if restoreError}
+        <p class="error" role="alert">{restoreError}</p>
+      {/if}
       <div class="actions">
+        {#if book.has_replacement}
+          <button
+            type="button"
+            class="restore"
+            disabled={restoring}
+            onclick={() => void restorePrevious()}>{t.info.restorePrevious}</button
+          >
+        {/if}
         <button type="button" class="done" onclick={onclose}>{t.info.done}</button>
       </div>
     </div>
@@ -145,6 +179,29 @@
   .actions {
     display: flex;
     justify-content: flex-end;
+    gap: 10px;
+  }
+  .error {
+    margin: 0;
+    font-size: 13px;
+    color: var(--accent);
+  }
+  .restore {
+    height: 36px;
+    padding: 0 16px;
+    border: 1px solid var(--popover-border);
+    border-radius: 8px;
+    background: var(--raised);
+    color: var(--ink);
+    font: 500 13px var(--font-ui);
+  }
+  .restore:disabled {
+    opacity: 0.6;
+  }
+  .restore:focus-visible,
+  .done:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .done {
     height: 36px;
@@ -154,9 +211,5 @@
     background: var(--ink);
     color: var(--ground);
     font: 600 13px var(--font-ui);
-  }
-  .done:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
   }
 </style>

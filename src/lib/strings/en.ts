@@ -259,6 +259,9 @@ export const en = {
     accessibility: 'Accessibility',
     noAccessibility: 'The book gives no accessibility information.',
     description: 'Description',
+    // B3, item 130(a) (approved 2026-12-26)
+    restorePrevious: 'Restore previous edition',
+    restoreFailed: (reason: string) => `Couldn’t restore previous edition · ${reason}`,
     sizeMB: (n: string) => `${n} MB`,
     sizeKB: (n: string) => `${n} KB`,
     // E10: the book's accessibility metadata (schema.org values) in plain words
@@ -313,6 +316,11 @@ export const en = {
       `“${title}” was added · ${plural(n, { one: `${n} damaged chapter`, other: `${n} damaged chapters` })}`,
     alreadyInLibrary: (path: string) => `“${fileName(path)}” is already in your library`,
     replaced: (title: string) => `“${title}” was updated from a newer file`,
+    replacedDamaged: (title: string, n: number) =>
+      `“${title}” was updated from a newer file · ${plural(n, { one: `${n} damaged chapter`, other: `${n} damaged chapters` })}`,
+    keepBoth: 'Keep both',
+    undo: 'Undo',
+    replaceActionFailed: (reason: string) => `Couldn’t update library · ${reason}`,
     drm: (path: string) => `“${fileName(path)}” is protected by DRM and can’t be opened in Linen`,
     hostile: (path: string) => `“${fileName(path)}” couldn’t be opened safely and wasn’t added`,
     rejected: (path: string, reason: string) =>

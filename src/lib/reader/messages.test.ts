@@ -176,3 +176,23 @@ describe('Recently closed lists each message once', () => {
     expect(q.recentlyClosed.length).toBe(1)
   })
 })
+
+describe('secondary action', () => {
+  it('announces both actions and retires the message when the secondary action runs', () => {
+    const { q, announced } = setup()
+    const keepBoth = vi.fn()
+    const undoFn = vi.fn()
+    const a = q.push({ text: 'Earlier', action: undo() })
+    const b = q.push({
+      text: 'Updated',
+      secondaryAction: { label: 'Keep both', run: keepBoth },
+      action: { label: 'Undo', run: undoFn },
+    })
+    expect(announced).toEqual(['polite:Earlier. Undo', 'polite:Updated. Keep both. Undo'])
+    expect(q.actSecondary(b.id)).toBe(true)
+    expect(keepBoth).toHaveBeenCalledOnce()
+    expect(undoFn).not.toHaveBeenCalled()
+    expect(q.current?.id).toBe(a.id)
+    expect(q.recentlyClosed).toHaveLength(0)
+  })
+})

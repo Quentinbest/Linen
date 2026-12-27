@@ -394,7 +394,25 @@ pub const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS sync_pass_state;
     DROP TABLE IF EXISTS sync_libraries;
     "#,
+    // 18: B3, item 130(a): retain prior edition snapshots for 14 days so replacement
+    // can be undone or split into both editions without losing pre-reanchor annotations.
+    r#"
+    CREATE TABLE book_replacements (
+        book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+        prior_hash TEXT NOT NULL,
+        prior_file_path TEXT NOT NULL,
+        prior_cover_path TEXT,
+        book_json TEXT NOT NULL,
+        position_json TEXT,
+        damage_json TEXT NOT NULL,
+        annotations_json TEXT NOT NULL,
+        replaced_at INTEGER NOT NULL
+    );
+    "#,
 ];
+
+/// B3, item 130(a): how long superseded edition files and snapshots are kept.
+pub const REPLACEMENT_RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 
 /// Latest schema version matching `PRAGMA user_version`.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -407,6 +425,8 @@ pub enum StoreError {
     TooNew(i64, i64),
     #[error("pre-v17 migration backup failed: {0}")]
     PreMigrationBackup(String),
+    #[error("replacement snapshot is invalid: {0}")]
+    InvalidSnapshot(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -452,10 +472,85 @@ pub struct BookRow {
     pub opened_at: Option<i64>,
     pub finished_at: Option<i64>,
     pub replaced_at: Option<i64>,
+    /// B3, item 130(a): whether a prior edition snapshot is still available to restore.
+    pub has_replacement: bool,
     pub damaged_items: i64,
     pub fraction: Option<f64>,
     /// E6: the chapter at the saved position, for Continue reading.
     pub chapter_label: Option<String>,
+}
+
+/// B3, item 130(a): full `books` row captured before a replacement modifies it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BookSnapshot {
+    pub id: String,
+    pub content_hash: String,
+    pub package_identifier: Option<String>,
+    pub file_path: String,
+    pub title: String,
+    pub title_source: String,
+    pub authors: String,
+    pub language: Option<String>,
+    pub page_direction: String,
+    pub writing_mode: Option<String>,
+    pub layout: String,
+    pub has_page_list: i64,
+    pub a11y_metadata: String,
+    pub cover_path: Option<String>,
+    pub generated_cover_tint: Option<String>,
+    pub added_at: i64,
+    pub opened_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub replaced_at: Option<i64>,
+    pub removed_at: Option<i64>,
+}
+
+/// B3, item 130(a): `positions` row captured before a replacement.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PositionSnapshot {
+    pub cfi: String,
+    pub fraction: f64,
+    pub updated_at: i64,
+    pub chapter_label: Option<String>,
+}
+
+/// B3, item 130(a): `book_damage` row captured before a replacement.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DamageSnapshot {
+    pub item_href: String,
+    pub error_kind: String,
+}
+
+/// B3, item 130(a): full `annotations` row (including `deleted_at`) before re-anchoring.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AnnotationSnapshot {
+    pub id: String,
+    pub book_id: String,
+    pub anchored_content_hash: String,
+    pub color: String,
+    pub cfi_range: String,
+    pub quote_exact: String,
+    pub quote_prefix: String,
+    pub quote_suffix: String,
+    pub note: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+    pub anchor_status: String,
+}
+
+/// B3, item 130(a): deserialized `book_replacements` snapshot row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplacementSnapshot {
+    pub book_id: String,
+    pub prior_hash: String,
+    pub prior_file_path: String,
+    pub prior_cover_path: Option<String>,
+    pub book: BookSnapshot,
+    pub position: Option<PositionSnapshot>,
+    pub damage: Vec<DamageSnapshot>,
+    pub annotations: Vec<AnnotationSnapshot>,
+    pub replaced_at: i64,
 }
 
 /// A dictionary the reader added (Reading Lens DX1, DX11).
@@ -640,6 +735,7 @@ impl Store {
             "SELECT b.id, b.content_hash, b.package_identifier, b.file_path, b.title, b.title_source,
                     b.authors, b.language, b.page_direction, b.layout, b.has_page_list, b.cover_path,
                     b.generated_cover_tint, b.added_at, b.opened_at, b.finished_at, b.replaced_at,
+                    EXISTS(SELECT 1 FROM book_replacements r WHERE r.book_id = b.id),
                     (SELECT COUNT(*) FROM book_damage d WHERE d.book_id = b.id), p.fraction,
                     p.chapter_label
              FROM books b LEFT JOIN positions p ON p.book_id = b.id
@@ -666,12 +762,274 @@ impl Store {
                 opened_at: r.get(14)?,
                 finished_at: r.get(15)?,
                 replaced_at: r.get(16)?,
-                damaged_items: r.get(17)?,
-                fraction: r.get(18)?,
-                chapter_label: r.get(19)?,
+                has_replacement: r.get::<_, i64>(17)? != 0,
+                damaged_items: r.get(18)?,
+                fraction: r.get(19)?,
+                chapter_label: r.get(20)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn book(&self, book_id: &str) -> Result<Option<BookRow>> {
+        Ok(self.books()?.into_iter().find(|b| b.id == book_id))
+    }
+
+    /// B3, item 130(a): capture the current state of `book_id` inside an open transaction
+    /// before replacing the book and queuing annotations for re-anchoring.
+    pub fn snapshot_book_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        book_id: &str,
+        replaced_at: i64,
+    ) -> Result<ReplacementSnapshot> {
+        let book = read_book_snapshot(tx, book_id)?;
+        let position = read_position_snapshot(tx, book_id)?;
+        let damage = {
+            let mut stmt = tx.prepare(
+                "SELECT item_href, error_kind FROM book_damage WHERE book_id = ?1 ORDER BY item_href",
+            )?;
+            let rows = stmt.query_map([book_id], |r| {
+                Ok(DamageSnapshot {
+                    item_href: r.get(0)?,
+                    error_kind: r.get(1)?,
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let annotations = {
+            let mut stmt = tx.prepare(
+                "SELECT id, book_id, anchored_content_hash, color, cfi_range, quote_exact,
+                        quote_prefix, quote_suffix, note, created_at, updated_at, deleted_at,
+                        anchor_status
+                 FROM annotations WHERE book_id = ?1 ORDER BY created_at, id",
+            )?;
+            let rows = stmt.query_map([book_id], |r| {
+                Ok(AnnotationSnapshot {
+                    id: r.get(0)?,
+                    book_id: r.get(1)?,
+                    anchored_content_hash: r.get(2)?,
+                    color: r.get(3)?,
+                    cfi_range: r.get(4)?,
+                    quote_exact: r.get(5)?,
+                    quote_prefix: r.get(6)?,
+                    quote_suffix: r.get(7)?,
+                    note: r.get(8)?,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                    deleted_at: r.get(11)?,
+                    anchor_status: r.get(12)?,
+                })
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        Ok(ReplacementSnapshot {
+            book_id: book_id.to_string(),
+            prior_hash: book.content_hash.clone(),
+            prior_file_path: book.file_path.clone(),
+            prior_cover_path: book.cover_path.clone(),
+            book,
+            position,
+            damage,
+            annotations,
+            replaced_at,
+        })
+    }
+
+    /// B3, item 130(a): save `snapshot`, returning any even-older replacement files it superseded.
+    pub fn write_replacement_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        snapshot: &ReplacementSnapshot,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let superseded: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT prior_file_path, prior_cover_path FROM book_replacements WHERE book_id = ?1",
+                [&snapshot.book_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let book_json = serde_json::to_string(&snapshot.book)
+            .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+        let position_json = snapshot
+            .position
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+        let damage_json = serde_json::to_string(&snapshot.damage)
+            .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+        let annotations_json = serde_json::to_string(&snapshot.annotations)
+            .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO book_replacements (
+                 book_id, prior_hash, prior_file_path, prior_cover_path,
+                 book_json, position_json, damage_json, annotations_json, replaced_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                snapshot.book_id,
+                snapshot.prior_hash,
+                snapshot.prior_file_path,
+                snapshot.prior_cover_path,
+                book_json,
+                position_json,
+                damage_json,
+                annotations_json,
+                snapshot.replaced_at
+            ],
+        )?;
+        Ok(superseded)
+    }
+
+    pub fn replacement_snapshot(&self, book_id: &str) -> Result<Option<ReplacementSnapshot>> {
+        read_replacement_snapshot(&self.conn, book_id)
+    }
+
+    /// B3, item 130(a): restore a book row, position, damage and pre-reanchor annotations
+    /// from `snapshot` inside `tx`, keeping `removed_at = NULL` so the restored book stays visible.
+    pub fn restore_snapshot_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        snapshot: &ReplacementSnapshot,
+    ) -> Result<()> {
+        let b = &snapshot.book;
+        tx.execute(
+            "UPDATE books SET content_hash = ?2, package_identifier = ?3, file_path = ?4,
+                 title = ?5, title_source = ?6, authors = ?7, language = ?8, page_direction = ?9,
+                 writing_mode = ?10, layout = ?11, has_page_list = ?12, a11y_metadata = ?13,
+                 cover_path = ?14, generated_cover_tint = ?15, added_at = ?16, opened_at = ?17,
+                 finished_at = ?18, replaced_at = ?19, removed_at = NULL
+             WHERE id = ?1",
+            params![
+                snapshot.book_id,
+                b.content_hash,
+                b.package_identifier,
+                b.file_path,
+                b.title,
+                b.title_source,
+                b.authors,
+                b.language,
+                b.page_direction,
+                b.writing_mode,
+                b.layout,
+                b.has_page_list,
+                b.a11y_metadata,
+                b.cover_path,
+                b.generated_cover_tint,
+                b.added_at,
+                b.opened_at,
+                b.finished_at,
+                b.replaced_at,
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM positions WHERE book_id = ?1",
+            [&snapshot.book_id],
+        )?;
+        if let Some(pos) = &snapshot.position {
+            tx.execute(
+                "INSERT INTO positions (book_id, cfi, fraction, updated_at, chapter_label)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    snapshot.book_id,
+                    pos.cfi,
+                    pos.fraction,
+                    pos.updated_at,
+                    pos.chapter_label
+                ],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM book_damage WHERE book_id = ?1",
+            [&snapshot.book_id],
+        )?;
+        for d in &snapshot.damage {
+            tx.execute(
+                "INSERT INTO book_damage (book_id, item_href, error_kind) VALUES (?1, ?2, ?3)",
+                params![snapshot.book_id, d.item_href, d.error_kind],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM annotations WHERE book_id = ?1",
+            [&snapshot.book_id],
+        )?;
+        for a in &snapshot.annotations {
+            tx.execute(
+                "INSERT INTO annotations (
+                     id, book_id, anchored_content_hash, color, cfi_range, quote_exact,
+                     quote_prefix, quote_suffix, note, created_at, updated_at, deleted_at,
+                     anchor_status
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    a.id,
+                    snapshot.book_id,
+                    a.anchored_content_hash,
+                    a.color,
+                    a.cfi_range,
+                    a.quote_exact,
+                    a.quote_prefix,
+                    a.quote_suffix,
+                    a.note,
+                    a.created_at,
+                    a.updated_at,
+                    a.deleted_at,
+                    a.anchor_status,
+                ],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM search_text WHERE book_id = ?1 AND content_hash != ?2",
+            params![snapshot.book_id, b.content_hash],
+        )?;
+        tx.execute(
+            "DELETE FROM book_replacements WHERE book_id = ?1",
+            [&snapshot.book_id],
+        )?;
+        Ok(())
+    }
+
+    /// B3, item 130(a): file names currently referenced by any `books` or `book_replacements` row.
+    pub fn referenced_asset_names(
+        &self,
+    ) -> Result<(
+        std::collections::HashSet<std::ffi::OsString>,
+        std::collections::HashSet<std::ffi::OsString>,
+    )> {
+        let mut books = std::collections::HashSet::new();
+        let mut covers = std::collections::HashSet::new();
+        let push = |set: &mut std::collections::HashSet<std::ffi::OsString>, p: &str| {
+            if let Some(name) = Path::new(p).file_name() {
+                set.insert(name.to_os_string());
+            }
+        };
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT file_path, cover_path FROM books")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows {
+                let (file, cover) = row?;
+                push(&mut books, &file);
+                if let Some(c) = cover {
+                    push(&mut covers, &c);
+                }
+            }
+        }
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT prior_file_path, prior_cover_path FROM book_replacements")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            for row in rows {
+                let (file, cover) = row?;
+                push(&mut books, &file);
+                if let Some(c) = cover {
+                    push(&mut covers, &c);
+                }
+            }
+        }
+        Ok((books, covers))
     }
 
     pub fn save_position(
@@ -716,7 +1074,8 @@ impl Store {
     }
 
     /// Delete books removed in an earlier session, with everything that belongs to
-    /// them. Returns their files and covers, for the caller to delete from disk.
+    /// them (including any retained replacement files, item 130(a)). Returns candidate
+    /// files and covers for the caller to delete from disk when unreferenced.
     pub fn purge_removed(&mut self) -> Result<Vec<(String, Option<String>)>> {
         let tx = self.conn.transaction()?;
         let gone: Vec<(String, String, Option<String>)> = {
@@ -726,12 +1085,49 @@ impl Store {
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             rows.collect::<std::result::Result<_, _>>()?
         };
-        for (id, _, _) in &gone {
-            // Annotations are soft-deleted rows too; all of the book's rows go (ON DELETE CASCADE).
+        let mut candidates: Vec<(String, Option<String>)> = Vec::new();
+        for (id, file, cover) in gone {
+            if let Some((prior_file, prior_cover)) = tx
+                .query_row(
+                    "SELECT prior_file_path, prior_cover_path FROM book_replacements WHERE book_id = ?1",
+                    [&id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+                .optional()?
+            {
+                candidates.push((prior_file, prior_cover));
+            }
+            candidates.push((file, cover));
+            // Annotations and replacement snapshots cascade on delete.
             tx.execute("DELETE FROM books WHERE id = ?1", [id])?;
         }
         tx.commit()?;
-        Ok(gone.into_iter().map(|(_, f, c)| (f, c)).collect())
+        Ok(candidates)
+    }
+
+    /// B3, item 130(a): remove replacement snapshots at or older than `cutoff_ms`,
+    /// returning their prior file and cover paths as cleanup candidates.
+    pub fn purge_expired_replacements(
+        &mut self,
+        cutoff_ms: i64,
+    ) -> Result<Vec<(String, Option<String>)>> {
+        let tx = self.conn.transaction()?;
+        let expired: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT book_id, prior_file_path, prior_cover_path
+                 FROM book_replacements WHERE replaced_at <= ?1",
+            )?;
+            let rows = stmt.query_map([cutoff_ms], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        for (book_id, _, _) in &expired {
+            tx.execute(
+                "DELETE FROM book_replacements WHERE book_id = ?1",
+                [book_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(expired.into_iter().map(|(_, f, c)| (f, c)).collect())
     }
 
     /// A9: the book's live annotations (deleted ones are kept for Undo, not listed).
@@ -846,6 +1242,125 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+pub(crate) fn read_book_snapshot(conn: &Connection, book_id: &str) -> Result<BookSnapshot> {
+    Ok(conn.query_row(
+        "SELECT id, content_hash, package_identifier, file_path, title, title_source, authors,
+                language, page_direction, writing_mode, layout, has_page_list, a11y_metadata,
+                cover_path, generated_cover_tint, added_at, opened_at, finished_at, replaced_at,
+                removed_at
+         FROM books WHERE id = ?1",
+        [book_id],
+        |r| {
+            Ok(BookSnapshot {
+                id: r.get(0)?,
+                content_hash: r.get(1)?,
+                package_identifier: r.get(2)?,
+                file_path: r.get(3)?,
+                title: r.get(4)?,
+                title_source: r.get(5)?,
+                authors: r.get(6)?,
+                language: r.get(7)?,
+                page_direction: r.get(8)?,
+                writing_mode: r.get(9)?,
+                layout: r.get(10)?,
+                has_page_list: r.get(11)?,
+                a11y_metadata: r.get(12)?,
+                cover_path: r.get(13)?,
+                generated_cover_tint: r.get(14)?,
+                added_at: r.get(15)?,
+                opened_at: r.get(16)?,
+                finished_at: r.get(17)?,
+                replaced_at: r.get(18)?,
+                removed_at: r.get(19)?,
+            })
+        },
+    )?)
+}
+
+pub(crate) fn read_position_snapshot(
+    conn: &Connection,
+    book_id: &str,
+) -> Result<Option<PositionSnapshot>> {
+    Ok(conn
+        .query_row(
+            "SELECT cfi, fraction, updated_at, chapter_label FROM positions WHERE book_id = ?1",
+            [book_id],
+            |r| {
+                Ok(PositionSnapshot {
+                    cfi: r.get(0)?,
+                    fraction: r.get(1)?,
+                    updated_at: r.get(2)?,
+                    chapter_label: r.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn read_replacement_snapshot(
+    conn: &Connection,
+    book_id: &str,
+) -> Result<Option<ReplacementSnapshot>> {
+    struct RawReplacementRow {
+        book_id: String,
+        prior_hash: String,
+        prior_file_path: String,
+        prior_cover_path: Option<String>,
+        book_json: String,
+        position_json: Option<String>,
+        damage_json: String,
+        annotations_json: String,
+        replaced_at: i64,
+    }
+    let row: Option<RawReplacementRow> = conn
+        .query_row(
+            "SELECT book_id, prior_hash, prior_file_path, prior_cover_path,
+                    book_json, position_json, damage_json, annotations_json, replaced_at
+             FROM book_replacements WHERE book_id = ?1",
+            [book_id],
+            |r| {
+                Ok(RawReplacementRow {
+                    book_id: r.get(0)?,
+                    prior_hash: r.get(1)?,
+                    prior_file_path: r.get(2)?,
+                    prior_cover_path: r.get(3)?,
+                    book_json: r.get(4)?,
+                    position_json: r.get(5)?,
+                    damage_json: r.get(6)?,
+                    annotations_json: r.get(7)?,
+                    replaced_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(raw) = row else {
+        return Ok(None);
+    };
+    let book: BookSnapshot = serde_json::from_str(&raw.book_json)
+        .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+    let position: Option<PositionSnapshot> = raw
+        .position_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+    let damage: Vec<DamageSnapshot> = serde_json::from_str(&raw.damage_json)
+        .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+    let annotations: Vec<AnnotationSnapshot> = serde_json::from_str(&raw.annotations_json)
+        .map_err(|e| StoreError::InvalidSnapshot(e.to_string()))?;
+    Ok(Some(ReplacementSnapshot {
+        book_id: raw.book_id,
+        prior_hash: raw.prior_hash,
+        prior_file_path: raw.prior_file_path,
+        prior_cover_path: raw.prior_cover_path,
+        book,
+        position,
+        damage,
+        annotations,
+        replaced_at: raw.replaced_at,
+    }))
 }
 
 // ---- Reading Lens dictionaries (DX1, DX2, DX11)
@@ -981,6 +1496,7 @@ mod tests {
         for t in [
             "annotations",
             "book_damage",
+            "book_replacements",
             "book_settings",
             "books",
             "dictionaries",

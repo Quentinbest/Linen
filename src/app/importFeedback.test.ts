@@ -57,4 +57,38 @@ describe('import messages', () => {
       '“a.epub” couldn’t be opened · something new',
     ])
   })
+
+  it('discloses damaged chapters and tags replacement messages for Undo and Keep both (item 130(a))', () => {
+    const messages = importMessages([
+      {
+        path: '/x/clean-v2.epub',
+        outcome: { kind: 'replaced', book_id: 'b1', title: 'Moby-Dick', damaged: 0 },
+      },
+      {
+        path: '/x/damaged-one.epub',
+        outcome: { kind: 'replaced', book_id: 'b2', title: 'Dune', damaged: 1 },
+      },
+      {
+        path: '/x/damaged-many.epub',
+        outcome: { kind: 'replaced', book_id: 'b3', title: 'Ulysses', damaged: 3 },
+      },
+    ])
+    expect(messages).toEqual([
+      {
+        text: '“Moby-Dick” was updated from a newer file',
+        bookId: 'b1',
+        replaced: true,
+      },
+      {
+        text: '“Dune” was updated from a newer file · 1 damaged chapter',
+        bookId: 'b2',
+        replaced: true,
+      },
+      {
+        text: '“Ulysses” was updated from a newer file · 3 damaged chapters',
+        bookId: 'b3',
+        replaced: true,
+      },
+    ])
+  })
 })

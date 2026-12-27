@@ -9,6 +9,7 @@ use std::path::PathBuf;
 const ACTIVE_TABLES: &[&str] = &[
     "books",
     "book_damage",
+    "book_replacements",
     "positions",
     "book_settings",
     "annotations",

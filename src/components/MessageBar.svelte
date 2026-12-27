@@ -29,6 +29,12 @@
     onfocusout={() => queue.setPaused('focus', false)}
   >
     <span>{m.text}</span>
+    {#if m.secondaryAction}
+      <button type="button" class="action" onclick={() => queue.actSecondary(m.id)}>
+        {m.secondaryAction.label}
+        {#if m.secondaryAction.shortcut}<Kbd keys={m.secondaryAction.shortcut} />{/if}
+      </button>
+    {/if}
     {#if m.action}
       <button type="button" class="action" onclick={() => queue.act(m.id)}>
         {m.action.label}
@@ -74,6 +80,7 @@
     background: none;
     color: inherit;
     font-weight: 600;
+    white-space: nowrap;
     cursor: default;
   }
   button:hover {

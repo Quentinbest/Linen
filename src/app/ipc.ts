@@ -21,6 +21,8 @@ export interface Book {
   opened_at: number | null
   finished_at: number | null
   replaced_at: number | null
+  /** B3, item 130(a): true while a prior edition snapshot can still be restored. */
+  has_replacement: boolean
   damaged_items: number
   fraction: number | null
   /** E6: the chapter at the saved position (Continue reading). */
@@ -59,6 +61,11 @@ export interface ImportResult {
   outcome: ImportOutcome
 }
 
+export interface KeepBothResult {
+  original_book_id: string
+  new_book_id: string
+}
+
 export type CommandError =
   { kind: 'saveFailed'; message: string } | { kind: 'failed'; message: string }
 
@@ -69,6 +76,9 @@ export function isCommandError(e: unknown): e is CommandError {
 export const ipc = {
   libraryList: () => invoke<Book[]>('library_list'),
   libraryImport: (paths: string[]) => invoke<ImportResult[]>('library_import', { paths }),
+  libraryReplaceUndo: (bookId: string) => invoke<Book>('library_replace_undo', { bookId }),
+  libraryReplaceKeepBoth: (bookId: string) =>
+    invoke<KeepBothResult>('library_replace_keep_both', { bookId }),
   /** The book file for the reader (library files only). */
   bookBytes: (bookId: string) => invoke<ArrayBuffer>('book_bytes', { bookId }),
   bookDamage: (bookId: string) => invoke<string[]>('book_damage', { bookId }),

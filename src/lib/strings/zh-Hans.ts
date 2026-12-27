@@ -239,6 +239,8 @@ export const zhHans: Messages = {
     accessibility: '辅助功能',
     noAccessibility: '这本书未提供辅助功能信息。',
     description: '简介',
+    restorePrevious: '恢复上一版本',
+    restoreFailed: (reason: string) => `无法恢复上一版本 · ${reason}`,
     sizeMB: (n: string) => `${n} MB`,
     sizeKB: (n: string) => `${n} KB`,
     a11y: {
@@ -288,6 +290,11 @@ export const zhHans: Messages = {
     addedDamaged: (title: string, n: number) => `已添加“${title}” · ${n} 个章节已损坏`,
     alreadyInLibrary: (path: string) => `“${fileName(path)}”已在你的书库中`,
     replaced: (title: string) => `已用较新的文件更新“${title}”`,
+    replacedDamaged: (title: string, n: number) =>
+      `已用较新的文件更新“${title}” · ${n} 个章节已损坏`,
+    keepBoth: '保留两者',
+    undo: '撤销',
+    replaceActionFailed: (reason: string) => `无法更新书库 · ${reason}`,
     drm: (path: string) => `“${fileName(path)}”受 DRM 保护，无法在 Linen 中打开`,
     hostile: (path: string) => `“${fileName(path)}”无法安全打开，未添加`,
     rejected: (path: string, reason: string) => `无法打开“${fileName(path)}” · ${reason}`,

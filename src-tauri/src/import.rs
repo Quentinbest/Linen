@@ -4,9 +4,13 @@
 //! check (B3) → copy into the library atomically → metadata and cover → store.
 
 use crate::epub::{self, Rejection};
-use crate::store::{now_ms, Store, StoreError};
+use crate::store::{
+    now_ms, read_book_snapshot, read_position_snapshot, AnnotationSnapshot, BookRow,
+    DamageSnapshot, Store, StoreError,
+};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -42,6 +46,12 @@ pub enum ImportOutcome {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct KeepBothResult {
+    pub original_book_id: String,
+    pub new_book_id: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
     #[error(transparent)]
@@ -50,6 +60,8 @@ pub enum ImportError {
     Sqlite(#[from] rusqlite::Error),
     #[error("could not write to the library: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{0}")]
+    NotFound(String),
 }
 
 pub struct Library {
@@ -238,9 +250,9 @@ pub fn import_book(
         .map(|(id, _)| id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    // B3, E5: each version of a book has files of its own. A replacement is written
-    // beside the copy it replaces, and the old files go only once the store points at
-    // the new ones: a failure anywhere before that leaves the book as it was.
+    // B3, E5, item 130(a): each version of a book has files of its own. A replacement
+    // is written beside the copy it replaces; the prior edition and its snapshot are
+    // retained for 14 days so replacement is reversible with Undo or Keep both.
     let stem = format!("{book_id}-{}", &hash[..12]);
     let dest = lib.books_dir.join(format!("{stem}.epub"));
     let old_files: Vec<PathBuf> = match &existing {
@@ -265,6 +277,7 @@ pub fn import_book(
         None => Vec::new(),
     };
     let mut new_cover: Option<String> = None;
+    let mut superseded_replacement: Option<(String, Option<String>)> = None;
     let stored = (|| -> Result<(), ImportError> {
         write_atomic(&dest, std::fs::File::open(source)?)?;
 
@@ -280,54 +293,57 @@ pub fn import_book(
 
         let tx = store.conn_mut().transaction()?;
         if existing.is_some() {
+            // B3, item 130(a): snapshot the book, position, damage, and pre-reanchor
+            // annotations before updating the row or marking annotations for re-anchoring.
+            let snapshot = Store::snapshot_book_in_tx(&tx, &book_id, now)?;
+            superseded_replacement = Store::write_replacement_in_tx(&tx, &snapshot)?;
             tx.execute(
-            "UPDATE books SET content_hash = ?2, file_path = ?3, title = ?4, title_source = ?5, authors = ?6,
-                 language = ?7, page_direction = ?8, layout = ?9, has_page_list = ?10, a11y_metadata = ?11,
-                 cover_path = ?12, generated_cover_tint = ?13, replaced_at = ?14, removed_at = NULL
-             WHERE id = ?1",
-            params![
-                book_id, hash, dest.to_string_lossy(), title, title_source, authors, md.language,
-                md.page_direction, md.layout, md.has_page_list as i64, a11y, cover_path, tint, now
-            ],
-        )?;
+                "UPDATE books SET content_hash = ?2, file_path = ?3, title = ?4, title_source = ?5, authors = ?6,
+                     language = ?7, page_direction = ?8, layout = ?9, has_page_list = ?10, a11y_metadata = ?11,
+                     cover_path = ?12, generated_cover_tint = ?13, replaced_at = ?14, removed_at = NULL
+                 WHERE id = ?1",
+                params![
+                    book_id, hash, dest.to_string_lossy(), title, title_source, authors, md.language,
+                    md.page_direction, md.layout, md.has_page_list as i64, a11y, cover_path, tint, now
+                ],
+            )?;
             // Annotations were anchored to the old file; re-anchoring runs when the book opens (B3, Phase 5).
             tx.execute(
-            "UPDATE annotations SET anchor_status = 'reanchor' WHERE book_id = ?1 AND anchored_content_hash != ?2",
-            params![book_id, hash],
-        )?;
+                "UPDATE annotations SET anchor_status = 'reanchor' WHERE book_id = ?1 AND anchored_content_hash != ?2",
+                params![book_id, hash],
+            )?;
             tx.execute("DELETE FROM book_damage WHERE book_id = ?1", [&book_id])?;
         } else {
             tx.execute(
-            "INSERT INTO books (id, content_hash, package_identifier, file_path, title, title_source, authors,
-                 language, page_direction, layout, has_page_list, a11y_metadata, cover_path, generated_cover_tint,
-                 added_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                book_id, hash, md.package_identifier, dest.to_string_lossy(), title, title_source, authors,
-                md.language, md.page_direction, md.layout, md.has_page_list as i64, a11y, cover_path, tint, now
-            ],
-        )?;
+                "INSERT INTO books (id, content_hash, package_identifier, file_path, title, title_source, authors,
+                     language, page_direction, layout, has_page_list, a11y_metadata, cover_path, generated_cover_tint,
+                     added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    book_id, hash, md.package_identifier, dest.to_string_lossy(), title, title_source, authors,
+                    md.language, md.page_direction, md.layout, md.has_page_list as i64, a11y, cover_path, tint, now
+                ],
+            )?;
         }
         for d in &package.damage {
             tx.execute(
-            "INSERT OR REPLACE INTO book_damage (book_id, item_href, error_kind) VALUES (?1, ?2, ?3)",
-            params![book_id, d.item_href, d.error_kind],
-        )?;
+                "INSERT OR REPLACE INTO book_damage (book_id, item_href, error_kind) VALUES (?1, ?2, ?3)",
+                params![book_id, d.item_href, d.error_kind],
+            )?;
         }
         tx.commit()?;
         Ok(())
     })();
-    let new_files: Vec<PathBuf> = std::iter::once(dest.clone())
-        .chain(new_cover.map(PathBuf::from))
-        .collect();
     if let Err(e) = stored {
-        for f in new_files.iter().filter(|f| !old_files.contains(f)) {
-            let _ = std::fs::remove_file(f);
+        let new_file = (!old_files.contains(&dest)).then(|| dest.to_string_lossy().into_owned());
+        let new_cov = new_cover.filter(|c| !old_files.contains(&PathBuf::from(c)));
+        if new_file.is_some() || new_cov.is_some() {
+            delete_unreferenced_files(store, lib, [(new_file, new_cov)]);
         }
         return Err(e);
     }
-    for f in old_files.iter().filter(|f| !new_files.contains(f)) {
-        let _ = std::fs::remove_file(f);
+    if let Some((even_older_file, even_older_cover)) = superseded_replacement {
+        delete_unreferenced_files(store, lib, [(Some(even_older_file), even_older_cover)]);
     }
 
     let damaged = package.damage.len();
@@ -343,6 +359,247 @@ pub fn import_book(
             title,
             damaged,
         }
+    })
+}
+
+/// B3, item 130(a): delete candidate book/cover files inside `lib` only when no row
+/// in `books` or `book_replacements` references their file name.
+pub fn delete_unreferenced_files(
+    store: &Store,
+    lib: &Library,
+    candidates: impl IntoIterator<Item = (Option<String>, Option<String>)>,
+) {
+    let Ok((ref_books, ref_covers)) = store.referenced_asset_names() else {
+        return;
+    };
+    let remove_if_unused = |resolve: fn(&Library, &str) -> Option<PathBuf>,
+                            refs: &HashSet<std::ffi::OsString>,
+                            stored: &str| {
+        if stored.is_empty() {
+            return;
+        }
+        let Some(name) = Path::new(stored).file_name() else {
+            return;
+        };
+        if refs.contains(name) {
+            return;
+        }
+        if let Some(path) = resolve(lib, stored) {
+            if path.file_name().is_some_and(|n| refs.contains(n)) {
+                return;
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    for (file, cover) in candidates {
+        if let Some(f) = file.as_deref() {
+            remove_if_unused(Library::book_file, &ref_books, f);
+        }
+        if let Some(c) = cover.as_deref() {
+            remove_if_unused(Library::cover_file, &ref_covers, c);
+        }
+    }
+}
+
+/// B3, item 130(a): restore the saved prior edition onto `book_id` in one transaction
+/// and delete the discarded new edition's files once unreferenced.
+pub fn undo_replacement(
+    store: &mut Store,
+    lib: &Library,
+    book_id: &str,
+) -> Result<BookRow, ImportError> {
+    let snapshot = store
+        .replacement_snapshot(book_id)?
+        .ok_or_else(|| ImportError::NotFound("no previous edition is available".into()))?;
+    if lib.book_file(&snapshot.prior_file_path).is_none() {
+        return Err(ImportError::NotFound(
+            "the previous edition file is missing from the library".into(),
+        ));
+    }
+    let tx = store.conn_mut().transaction()?;
+    let (discarded_file, discarded_cover): (String, Option<String>) = tx.query_row(
+        "SELECT file_path, cover_path FROM books WHERE id = ?1",
+        [book_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Store::restore_snapshot_in_tx(&tx, &snapshot)?;
+    tx.commit()?;
+    delete_unreferenced_files(store, lib, [(Some(discarded_file), discarded_cover)]);
+    store
+        .book(book_id)?
+        .ok_or_else(|| ImportError::NotFound("restored book was not found".into()))
+}
+
+/// B3, item 130(a): keep both editions as distinct books. The original `book_id` gets
+/// back its prior edition and 100% of its pre-reanchor annotations; the newly imported
+/// edition moves to a fresh `new_book_id` with any new-edition-only annotations and state.
+pub fn keep_both_replacement(
+    store: &mut Store,
+    lib: &Library,
+    book_id: &str,
+) -> Result<KeepBothResult, ImportError> {
+    let snapshot = store
+        .replacement_snapshot(book_id)?
+        .ok_or_else(|| ImportError::NotFound("no previous edition is available".into()))?;
+    if lib.book_file(&snapshot.prior_file_path).is_none() {
+        return Err(ImportError::NotFound(
+            "the previous edition file is missing from the library".into(),
+        ));
+    }
+    let new_book_id = uuid::Uuid::new_v4().to_string();
+    let tx = store.conn_mut().transaction()?;
+    let current_book = read_book_snapshot(&tx, book_id)?;
+    if lib.book_file(&current_book.file_path).is_none() {
+        return Err(ImportError::NotFound(
+            "the updated edition file is missing from the library".into(),
+        ));
+    }
+    let current_position = read_position_snapshot(&tx, book_id)?;
+    let current_damage: Vec<DamageSnapshot> = {
+        let mut stmt = tx.prepare(
+            "SELECT item_href, error_kind FROM book_damage WHERE book_id = ?1 ORDER BY item_href",
+        )?;
+        let rows = stmt.query_map([book_id], |r| {
+            Ok(DamageSnapshot {
+                item_href: r.get(0)?,
+                error_kind: r.get(1)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let current_search_text: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT section, text FROM search_text WHERE book_id = ?1 AND content_hash = ?2 ORDER BY section",
+        )?;
+        let rows = stmt.query_map(params![book_id, current_book.content_hash], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let prior_ids: HashSet<&str> = snapshot.annotations.iter().map(|a| a.id.as_str()).collect();
+    let new_only_annotations: Vec<AnnotationSnapshot> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, book_id, anchored_content_hash, color, cfi_range, quote_exact,
+                    quote_prefix, quote_suffix, note, created_at, updated_at, deleted_at,
+                    anchor_status
+             FROM annotations WHERE book_id = ?1 AND anchored_content_hash = ?2
+             ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map(params![book_id, current_book.content_hash], |r| {
+            Ok(AnnotationSnapshot {
+                id: r.get(0)?,
+                book_id: r.get(1)?,
+                anchored_content_hash: r.get(2)?,
+                color: r.get(3)?,
+                cfi_range: r.get(4)?,
+                quote_exact: r.get(5)?,
+                quote_prefix: r.get(6)?,
+                quote_suffix: r.get(7)?,
+                note: r.get(8)?,
+                created_at: r.get(9)?,
+                updated_at: r.get(10)?,
+                deleted_at: r.get(11)?,
+                anchor_status: r.get(12)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|a| !prior_ids.contains(a.id.as_str()))
+            .collect()
+    };
+
+    // Restore the original book first so `current_book.content_hash` is freed in the
+    // UNIQUE `books_content_hash` index before inserting the new edition row.
+    Store::restore_snapshot_in_tx(&tx, &snapshot)?;
+
+    let new_added_at = current_book.replaced_at.unwrap_or_else(now_ms);
+    let new_opened_at = (current_book.opened_at != snapshot.book.opened_at)
+        .then_some(current_book.opened_at)
+        .flatten();
+    let new_finished_at = (current_book.finished_at != snapshot.book.finished_at)
+        .then_some(current_book.finished_at)
+        .flatten();
+    tx.execute(
+        "INSERT INTO books (id, content_hash, package_identifier, file_path, title, title_source,
+             authors, language, page_direction, writing_mode, layout, has_page_list, a11y_metadata,
+             cover_path, generated_cover_tint, added_at, opened_at, finished_at, replaced_at, removed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, NULL, NULL)",
+        params![
+            new_book_id,
+            current_book.content_hash,
+            current_book.package_identifier,
+            current_book.file_path,
+            current_book.title,
+            current_book.title_source,
+            current_book.authors,
+            current_book.language,
+            current_book.page_direction,
+            current_book.writing_mode,
+            current_book.layout,
+            current_book.has_page_list,
+            current_book.a11y_metadata,
+            current_book.cover_path,
+            current_book.generated_cover_tint,
+            new_added_at,
+            new_opened_at,
+            new_finished_at,
+        ],
+    )?;
+    if current_position != snapshot.position {
+        if let Some(pos) = current_position {
+            tx.execute(
+                "INSERT INTO positions (book_id, cfi, fraction, updated_at, chapter_label)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    new_book_id,
+                    pos.cfi,
+                    pos.fraction,
+                    pos.updated_at,
+                    pos.chapter_label
+                ],
+            )?;
+        }
+    }
+    for d in &current_damage {
+        tx.execute(
+            "INSERT INTO book_damage (book_id, item_href, error_kind) VALUES (?1, ?2, ?3)",
+            params![new_book_id, d.item_href, d.error_kind],
+        )?;
+    }
+    for (section, text) in &current_search_text {
+        tx.execute(
+            "INSERT INTO search_text (book_id, content_hash, section, text) VALUES (?1, ?2, ?3, ?4)",
+            params![new_book_id, current_book.content_hash, section, text],
+        )?;
+    }
+    for a in &new_only_annotations {
+        tx.execute(
+            "INSERT INTO annotations (
+                 id, book_id, anchored_content_hash, color, cfi_range, quote_exact,
+                 quote_prefix, quote_suffix, note, created_at, updated_at, deleted_at,
+                 anchor_status
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                a.id,
+                new_book_id,
+                a.anchored_content_hash,
+                a.color,
+                a.cfi_range,
+                a.quote_exact,
+                a.quote_prefix,
+                a.quote_suffix,
+                a.note,
+                a.created_at,
+                a.updated_at,
+                a.deleted_at,
+                a.anchor_status,
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(KeepBothResult {
+        original_book_id: book_id.to_string(),
+        new_book_id,
     })
 }
 
@@ -594,7 +851,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status, "reanchor");
-        assert!(std::fs::read_dir(&lib.books_dir).unwrap().count() == 1);
+        // B3, item 130(a): the prior edition stays on disk alongside the replacement for 14 days.
+        assert_eq!(std::fs::read_dir(&lib.books_dir).unwrap().count(), 2);
+        assert!(store.books().unwrap()[0].has_replacement);
     }
 
     #[test]
@@ -662,15 +921,374 @@ mod tests {
             "no stray new cover"
         );
 
-        // Once the store accepts writes, the replacement goes through and the old files go.
+        // Once the store accepts writes, the replacement goes through and retains the old files (item 130(a)).
         let replaced = import_book(&mut store, &lib, &changed).unwrap();
         assert!(
             matches!(replaced, ImportOutcome::Replaced { .. }),
             "{replaced:?}"
         );
-        assert!(!Path::new(&old_file).exists());
-        assert_eq!(listing(&lib.books_dir).len(), 1);
-        assert_eq!(listing(&lib.covers_dir).len(), covers_before.len());
+        assert!(Path::new(&old_file).exists());
+        assert_eq!(listing(&lib.books_dir).len(), 2);
+        assert_eq!(listing(&lib.covers_dir).len(), covers_before.len() + 1);
+        assert!(store.books().unwrap()[0].has_replacement);
+    }
+
+    fn write_test_epub(
+        path: &Path,
+        identifier: &str,
+        title: &str,
+        chapter_text: &str,
+        cover: &[u8],
+    ) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let container = br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let opf = format!(
+            r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">{identifier}</dc:identifier><dc:title>{title}</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="cov" href="cover.png" media-type="image/png" properties="cover-image"/></manifest><spine><itemref idref="c1"/></spine></package>"#
+        );
+        let chapter = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>{chapter_text}</p></body></html>"#
+        );
+        zw.start_file("META-INF/container.xml", stored).unwrap();
+        zw.write_all(container).unwrap();
+        zw.start_file("OEBPS/content.opf", stored).unwrap();
+        zw.write_all(opf.as_bytes()).unwrap();
+        zw.start_file("OEBPS/c1.xhtml", stored).unwrap();
+        zw.write_all(chapter.as_bytes()).unwrap();
+        zw.start_file("OEBPS/cover.png", stored).unwrap();
+        zw.write_all(cover).unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn replace_then_undo_restores_prior_edition_and_cleans_up_new_files() {
+        let (dir, mut store, lib) = setup();
+        let path = dir.path().join("moby-v1.epub");
+        write_test_epub(
+            &path,
+            "urn:uuid:moby-undo",
+            "Moby-Dick",
+            "Call me Ishmael.",
+            b"png-v1",
+        );
+        let ImportOutcome::Imported { book_id, .. } = import_book(&mut store, &lib, &path).unwrap()
+        else {
+            panic!()
+        };
+        let orig = store.book(&book_id).unwrap().unwrap();
+        let orig_file = PathBuf::from(&orig.file_path);
+        let orig_cover = orig.cover_path.as_ref().map(PathBuf::from).unwrap();
+        store
+            .save_position(&book_id, "epubcfi(/6/6!/4/2)", 0.25, Some("Ch 2"))
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO book_damage (book_id, item_href, error_kind) VALUES (?1, 'OEBPS/old.xhtml', 'missing')",
+                [&book_id],
+            )
+            .unwrap();
+        let orig_ann = crate::store::AnnotationSnapshot {
+            id: "a1".into(),
+            book_id: book_id.clone(),
+            anchored_content_hash: orig.content_hash.clone(),
+            color: "yellow".into(),
+            cfi_range: "epubcfi(/6/4!/4/2,/1:0,/1:4)".into(),
+            quote_exact: "Call".into(),
+            quote_prefix: "pre ".into(),
+            quote_suffix: " me".into(),
+            note: Some("note".into()),
+            created_at: 100,
+            updated_at: 120,
+            deleted_at: None,
+            anchor_status: "anchored".into(),
+        };
+        let deleted_ann = crate::store::AnnotationSnapshot {
+            id: "a-del".into(),
+            deleted_at: Some(150),
+            note: None,
+            ..orig_ann.clone()
+        };
+        for a in [&orig_ann, &deleted_ann] {
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO annotations (id, book_id, anchored_content_hash, color, cfi_range,
+                         quote_exact, quote_prefix, quote_suffix, note, created_at, updated_at,
+                         deleted_at, anchor_status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        a.id,
+                        a.book_id,
+                        a.anchored_content_hash,
+                        a.color,
+                        a.cfi_range,
+                        a.quote_exact,
+                        a.quote_prefix,
+                        a.quote_suffix,
+                        a.note,
+                        a.created_at,
+                        a.updated_at,
+                        a.deleted_at,
+                        a.anchor_status
+                    ],
+                )
+                .unwrap();
+        }
+        let orig_book_snap = read_book_snapshot(store.conn(), &book_id).unwrap();
+
+        // Replace with a changed edition, then open and mutate position, damage, and annotations.
+        let changed = dir.path().join("moby-v2.epub");
+        write_test_epub(
+            &changed,
+            "urn:uuid:moby-undo",
+            "Moby-Dick",
+            "Call me Ishmael, revised.",
+            b"png-v2",
+        );
+        assert!(matches!(
+            import_book(&mut store, &lib, &changed).unwrap(),
+            ImportOutcome::Replaced { .. }
+        ));
+        let v2 = store.book(&book_id).unwrap().unwrap();
+        assert!(v2.has_replacement);
+        let v2_file = PathBuf::from(&v2.file_path);
+        let v2_cover = v2.cover_path.as_ref().map(PathBuf::from).unwrap();
+        assert_ne!(v2.content_hash, orig.content_hash);
+        assert!(orig_file.exists() && v2_file.exists());
+        assert!(orig_cover.exists() && v2_cover.exists());
+
+        store
+            .save_position(&book_id, "epubcfi(/6/20!/4/2)", 0.88, Some("Ch 90"))
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE annotations SET cfi_range = 'epubcfi(/6/20!/moved)', anchored_content_hash = ?2, anchor_status = 'anchored' WHERE id = 'a1'",
+                params![book_id, v2.content_hash],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO annotations (id, book_id, anchored_content_hash, color, cfi_range,
+                     quote_exact, created_at, updated_at, anchor_status)
+                 VALUES ('a-v2', ?1, ?2, 'blue', 'epubcfi(/6/22!/1)', 'New', 200, 200, 'anchored')",
+                params![book_id, v2.content_hash],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO book_damage (book_id, item_href, error_kind) VALUES (?1, 'OEBPS/v2.xhtml', 'too-large')",
+                [&book_id],
+            )
+            .unwrap();
+
+        let restored = undo_replacement(&mut store, &lib, &book_id).unwrap();
+        assert!(!restored.has_replacement);
+        assert_eq!(restored.content_hash, orig.content_hash);
+        assert_eq!(restored.file_path, orig.file_path);
+        assert_eq!(restored.cover_path, orig.cover_path);
+        assert_eq!(
+            read_book_snapshot(store.conn(), &book_id).unwrap(),
+            orig_book_snap
+        );
+        let pos = read_position_snapshot(store.conn(), &book_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pos.cfi, "epubcfi(/6/6!/4/2)");
+        assert_eq!(pos.fraction, 0.25);
+        assert_eq!(pos.chapter_label.as_deref(), Some("Ch 2"));
+        let damage: Vec<(String, String)> = store
+            .conn()
+            .prepare("SELECT item_href, error_kind FROM book_damage WHERE book_id = ?1")
+            .unwrap()
+            .query_map([&book_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(damage, vec![("OEBPS/old.xhtml".into(), "missing".into())]);
+        let anns: Vec<AnnotationSnapshot> = store
+            .conn()
+            .prepare(
+                "SELECT id, book_id, anchored_content_hash, color, cfi_range, quote_exact,
+                        quote_prefix, quote_suffix, note, created_at, updated_at, deleted_at,
+                        anchor_status
+                 FROM annotations WHERE book_id = ?1 ORDER BY id",
+            )
+            .unwrap()
+            .query_map([&book_id], |r| {
+                Ok(AnnotationSnapshot {
+                    id: r.get(0)?,
+                    book_id: r.get(1)?,
+                    anchored_content_hash: r.get(2)?,
+                    color: r.get(3)?,
+                    cfi_range: r.get(4)?,
+                    quote_exact: r.get(5)?,
+                    quote_prefix: r.get(6)?,
+                    quote_suffix: r.get(7)?,
+                    note: r.get(8)?,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
+                    deleted_at: r.get(11)?,
+                    anchor_status: r.get(12)?,
+                })
+            })
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(anns, vec![deleted_ann, orig_ann]);
+        assert!(store.replacement_snapshot(&book_id).unwrap().is_none());
+        assert!(orig_file.exists() && orig_cover.exists());
+        assert!(!v2_file.exists() && !v2_cover.exists());
+    }
+
+    #[test]
+    fn undo_refuses_when_prior_file_is_missing_and_second_replace_cleans_first() {
+        let (dir, mut store, lib) = setup();
+        let path = dir.path().join("v1.epub");
+        write_test_epub(&path, "urn:uuid:moby-multi", "Moby-Dick", "v1", b"cov1");
+        let ImportOutcome::Imported { book_id, .. } = import_book(&mut store, &lib, &path).unwrap()
+        else {
+            panic!()
+        };
+        let v1_file = PathBuf::from(store.book(&book_id).unwrap().unwrap().file_path);
+
+        let v2_src = dir.path().join("v2.epub");
+        write_test_epub(&v2_src, "urn:uuid:moby-multi", "Moby-Dick", "v2", b"cov2");
+        import_book(&mut store, &lib, &v2_src).unwrap();
+        let v2_file = PathBuf::from(store.book(&book_id).unwrap().unwrap().file_path);
+        assert!(v1_file.exists() && v2_file.exists());
+
+        // Replacing again (v2 -> v3) snapshots v2 and cleans up the even-older v1 file.
+        let v3_src = dir.path().join("v3.epub");
+        write_test_epub(&v3_src, "urn:uuid:moby-multi", "Moby-Dick", "v3", b"cov3");
+        import_book(&mut store, &lib, &v3_src).unwrap();
+        let v3_file = PathBuf::from(store.book(&book_id).unwrap().unwrap().file_path);
+        assert!(
+            !v1_file.exists(),
+            "v1 should be cleaned up once superseded by v2 snapshot"
+        );
+        assert!(v2_file.exists() && v3_file.exists());
+
+        // If v2 disappears on disk, Undo fails cleanly and leaves v3 untouched.
+        std::fs::remove_file(&v2_file).unwrap();
+        assert!(matches!(
+            undo_replacement(&mut store, &lib, &book_id),
+            Err(ImportError::NotFound(_))
+        ));
+        assert_eq!(
+            store.book(&book_id).unwrap().unwrap().file_path,
+            v3_file.to_string_lossy()
+        );
+        assert!(v3_file.exists());
+    }
+
+    #[test]
+    fn reimporting_prior_edition_bytes_does_not_delete_the_reinstated_file() {
+        let (dir, mut store, lib) = setup();
+        let path = dir.path().join("v1.epub");
+        write_test_epub(&path, "urn:uuid:moby-reinstate", "Moby-Dick", "v1", b"cov1");
+        let ImportOutcome::Imported { book_id, .. } = import_book(&mut store, &lib, &path).unwrap()
+        else {
+            panic!()
+        };
+        let v1_file = PathBuf::from(store.book(&book_id).unwrap().unwrap().file_path);
+        let v2_src = dir.path().join("v2.epub");
+        write_test_epub(
+            &v2_src,
+            "urn:uuid:moby-reinstate",
+            "Moby-Dick",
+            "v2",
+            b"cov2",
+        );
+        import_book(&mut store, &lib, &v2_src).unwrap();
+
+        // Re-importing v1 writes to v1_file and supersedes the old snapshot pointing to v1_file.
+        // Cleanup must keep v1_file because `books` now references it.
+        import_book(&mut store, &lib, &path).unwrap();
+        assert!(v1_file.exists(), "reinstated v1 file must not be deleted");
+        assert_eq!(
+            store.book(&book_id).unwrap().unwrap().file_path,
+            v1_file.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn replace_then_keep_both_creates_two_books_with_original_annotations_intact() {
+        let (dir, mut store, lib) = setup();
+        let path = dir.path().join("v1.epub");
+        write_test_epub(&path, "urn:uuid:moby-both", "Moby-Dick", "v1", b"cov1");
+        let ImportOutcome::Imported { book_id, .. } = import_book(&mut store, &lib, &path).unwrap()
+        else {
+            panic!()
+        };
+        let orig = store.book(&book_id).unwrap().unwrap();
+        store
+            .save_position(&book_id, "epubcfi(/6/4!/4/2)", 0.12, Some("Ch 1"))
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO annotations (id, book_id, anchored_content_hash, color, cfi_range,
+                     quote_exact, note, created_at, updated_at, anchor_status)
+                 VALUES ('orig-1', ?1, ?2, 'green', 'epubcfi(/6/4!/4/2,/1:0,/1:4)', 'Call', 'kept', 10, 10, 'anchored')",
+                params![book_id, orig.content_hash],
+            )
+            .unwrap();
+
+        let v2_src = dir.path().join("moby-v2.epub");
+        write_test_epub(&v2_src, "urn:uuid:moby-both", "Moby-Dick", "v2", b"cov2");
+        import_book(&mut store, &lib, &v2_src).unwrap();
+        let v2_hash = store.book(&book_id).unwrap().unwrap().content_hash;
+        let v2_file = PathBuf::from(store.book(&book_id).unwrap().unwrap().file_path);
+        // Simulate re-anchoring `orig-1` and creating a brand-new annotation on v2.
+        store
+            .conn()
+            .execute(
+                "UPDATE annotations SET cfi_range = 'epubcfi(/6/99!/moved)', anchored_content_hash = ?2, anchor_status = 'anchored' WHERE id = 'orig-1'",
+                params![book_id, v2_hash],
+            )
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO annotations (id, book_id, anchored_content_hash, color, cfi_range,
+                     quote_exact, created_at, updated_at, anchor_status)
+                 VALUES ('new-1', ?1, ?2, 'rose', 'epubcfi(/6/8!/4/2,/1:0,/1:3)', 'New', 20, 20, 'anchored')",
+                params![book_id, v2_hash],
+            )
+            .unwrap();
+
+        let kept = keep_both_replacement(&mut store, &lib, &book_id).unwrap();
+        assert_eq!(kept.original_book_id, book_id);
+        assert_ne!(kept.original_book_id, kept.new_book_id);
+
+        let all = store.books().unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|b| !b.has_replacement));
+        let b_orig = all.iter().find(|b| b.id == kept.original_book_id).unwrap();
+        let b_new = all.iter().find(|b| b.id == kept.new_book_id).unwrap();
+        assert_eq!(b_orig.content_hash, orig.content_hash);
+        assert_eq!(b_new.content_hash, v2_hash);
+        assert!(Path::new(&orig.file_path).exists() && v2_file.exists());
+        assert!(store.replacement_snapshot(&book_id).unwrap().is_none());
+
+        let orig_anns = store.annotations(&kept.original_book_id).unwrap();
+        assert_eq!(orig_anns.len(), 1);
+        assert_eq!(orig_anns[0].id, "orig-1");
+        assert_eq!(orig_anns[0].anchored_content_hash, orig.content_hash);
+        assert_eq!(orig_anns[0].cfi_range, "epubcfi(/6/4!/4/2,/1:0,/1:4)");
+        assert_eq!(orig_anns[0].anchor_status, "anchored");
+        assert_eq!(orig_anns[0].note.as_deref(), Some("kept"));
+
+        let new_anns = store.annotations(&kept.new_book_id).unwrap();
+        assert_eq!(new_anns.len(), 1);
+        assert_eq!(new_anns[0].id, "new-1");
+        assert_eq!(new_anns[0].anchored_content_hash, v2_hash);
     }
 
     #[test]

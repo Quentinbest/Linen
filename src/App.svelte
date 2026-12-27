@@ -8,7 +8,7 @@
   import Library from './app/Library.svelte'
   import Reader from './reader/Reader.svelte'
   import { importMessages } from './app/importFeedback'
-  import { ipc, type Book, type ImportResult } from './app/ipc'
+  import { ipc, isCommandError, type Book, type ImportResult } from './app/ipc'
   import { installMenuBar } from './app/menubar'
   import { refreshLayoutLabels } from './app/keyLabels'
   import CommandPalette from './app/CommandPalette.svelte'
@@ -154,13 +154,42 @@
     showResults(await ipc.libraryImport(epubs))
   }
 
+  async function runReplaceAction(run: () => Promise<unknown>) {
+    try {
+      await run()
+      await refresh()
+    } catch (e) {
+      messages.push({
+        text: t.import.replaceActionFailed(isCommandError(e) ? e.message : String(e)),
+        politeness: 'assertive',
+      })
+    }
+  }
+
   function showResults(results: ImportResult[], openSingle = false) {
     // Opening a book that is already in the library needs no message: it just opens (E8).
     const shown =
       openSingle && results.length === 1
         ? results.filter((r) => r.outcome.kind !== 'alreadyInLibrary')
         : results
-    for (const m of importMessages(shown)) messages.push(m)
+    for (const m of importMessages(shown)) {
+      if (m.replaced && m.bookId) {
+        const bookId = m.bookId
+        messages.push({
+          ...m,
+          secondaryAction: {
+            label: t.import.keepBoth,
+            run: () => void runReplaceAction(() => ipc.libraryReplaceKeepBoth(bookId)),
+          },
+          action: {
+            label: t.import.undo,
+            run: () => void runReplaceAction(() => ipc.libraryReplaceUndo(bookId)),
+          },
+        })
+      } else {
+        messages.push(m)
+      }
+    }
     void refresh().then(() => {
       // E8: a single book opened from the OS goes straight to the reader.
       if (!openSingle || results.length !== 1) return
