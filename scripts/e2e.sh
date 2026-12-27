@@ -53,6 +53,12 @@ if [ "$SPIKE" = "r" ] && [ -z "$ONLY" ] && [ "${LINEN_LOCALE:-en}" = "en" ] &&
     echo "e2e.sh: working tree was dirty before run; no receipt written" >&2
     exit 0
   fi
+  # R4 / WF8: bind the receipt commit to the executable that actually ran.
+  if ! strings src-tauri/target/release/linen 2>/dev/null | grep -Fq "LINEN_BUILD_COMMIT=${COMMIT}"; then
+    rm -f "$RECEIPT_PATH"
+    echo "e2e.sh: src-tauri/target/release/linen was not built from HEAD (${COMMIT}); rebuild before issuing a receipt" >&2
+    exit 0
+  fi
   mkdir -p .local
   python3 - "$COMMIT" "$START_EPOCH" "$RECEIPT_PATH" <<'PY'
 import datetime

@@ -15,6 +15,10 @@ use tauri::{ipc::Response, AppHandle, Manager, Runtime};
 
 pub const CANARY_ADDR: &str = "127.0.0.1:8765";
 
+/// R4 / WF8: embedded commit marker checked by `scripts/e2e.sh` before writing a release E2E receipt.
+#[used]
+static LINEN_BUILD_COMMIT_MARKER: &str = concat!("LINEN_BUILD_COMMIT=", env!("LINEN_BUILD_COMMIT"));
+
 #[derive(Default, Serialize, Clone)]
 pub struct CanaryLog {
     ipc: Vec<String>,
@@ -414,6 +418,7 @@ pub fn spike_capture<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     name: String,
 ) -> Result<String, String> {
+    let _ = std::hint::black_box(LINEN_BUILD_COMMIT_MARKER);
     if !valid_name(&name) {
         return Err(format!("invalid name: {name}"));
     }

@@ -210,7 +210,44 @@ def find_receipt(
     return None, None, f"no receipt in {receipt_dir} records commit {target_sha}"
 
 
-def validate_receipt(path: Path, data: dict[str, Any], target_sha: str) -> list[str]:
+def expected_default_check_ids(repo_root: Path, target_sha: str) -> tuple[list[str] | None, str | None]:
+    """Return expected default E2E check IDs for `target_sha` via scripts/check-counts.mjs (WF8)."""
+    script = repo_root / "scripts" / "check-counts.mjs"
+    if not script.is_file():
+        return None, f"missing check inventory script: {script}"
+    cmd = ["node", str(script), "--list-default-ids"]
+    if target_sha:
+        # Use target_sha's src/spikes/e2e.ts when available in git history.
+        has_commit = subprocess.run(
+            ["git", "cat-file", "-e", f"{target_sha}:src/spikes/e2e.ts"],
+            cwd=str(repo_root),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if has_commit.returncode == 0:
+            cmd.append(target_sha)
+    try:
+        out = subprocess.check_output(
+            cmd,
+            cwd=str(repo_root),
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        ids = json.loads(out)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        return None, f"failed to read expected E2E check IDs for {target_sha}: {exc}"
+    if not isinstance(ids, list) or not ids or not all(isinstance(x, str) and x for x in ids):
+        return None, f"invalid expected E2E check IDs list from {script}"
+    return ids, None
+
+
+def validate_receipt(
+    path: Path,
+    data: dict[str, Any],
+    target_sha: str,
+    expected_ids: list[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     commit = data.get("commit")
     if (
@@ -230,12 +267,36 @@ def validate_receipt(path: Path, data: dict[str, Any], target_sha: str) -> list[
         )
 
     passed = data.get("passed")
-    if isinstance(passed, list):
+    if isinstance(passed, list) and all(isinstance(x, str) and x for x in passed):
         passed_count = len(passed)
         if "D1-no-uncaught-errors" not in passed:
             errors.append(
                 f"{path}: receipt passed list must include 'D1-no-uncaught-errors'"
             )
+        seen: set[str] = set()
+        dups: list[str] = []
+        for check_id in passed:
+            if check_id in seen:
+                dups.append(check_id)
+            seen.add(check_id)
+        if dups:
+            errors.append(f"{path}: receipt contains duplicate passed check IDs: {sorted(set(dups))}")
+        if expected_ids is not None:
+            expected_set = set(expected_ids)
+            missing = sorted(expected_set - seen)
+            unexpected = sorted(seen - expected_set)
+            if missing:
+                preview = missing[:10]
+                suffix = f" (+{len(missing) - 10} more)" if len(missing) > 10 else ""
+                errors.append(
+                    f"{path}: receipt is missing {len(missing)} expected default check(s): {preview}{suffix}"
+                )
+            if unexpected:
+                preview = unexpected[:10]
+                suffix = f" (+{len(unexpected) - 10} more)" if len(unexpected) > 10 else ""
+                errors.append(
+                    f"{path}: receipt has {len(unexpected)} unexpected check(s): {preview}{suffix}"
+                )
     else:
         passed_count = -1
         errors.append(
@@ -313,8 +374,14 @@ def main(argv: list[str]) -> int:
             if find_err:
                 errors.append(find_err)
             elif receipt_path is not None and receipt_data is not None:
-                errors.extend(validate_receipt(receipt_path, receipt_data, target_sha))
-                receipt_summary = f", receipt {receipt_path.name} verified"
+                expected_ids, ids_err = expected_default_check_ids(repo_root, target_sha)
+                if ids_err:
+                    errors.append(ids_err)
+                else:
+                    errors.extend(
+                        validate_receipt(receipt_path, receipt_data, target_sha, expected_ids)
+                    )
+                    receipt_summary = f", receipt {receipt_path.name} verified"
 
     if errors:
         print(f"check-release-ready: FAILED for {doc_path}:", file=sys.stderr)

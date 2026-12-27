@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Verify that the E2E check count in docs/PROGRESS.md matches src/spikes/e2e.ts (Q7, WF8).
 
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,7 +150,30 @@ function parseProgressCount(markdown) {
   return Number.parseInt(match[1], 10)
 }
 
-const e2eSource = fs.readFileSync(e2ePath, 'utf8')
+function loadE2ESource(ref) {
+  if (!ref) return fs.readFileSync(e2ePath, 'utf8')
+  if (ref.startsWith('-')) throw new Error(`Invalid git ref: ${ref}`)
+  return execFileSync('git', ['show', `${ref}:src/spikes/e2e.ts`], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+}
+
+const args = process.argv.slice(2)
+if (args[0] === '--list-default-ids') {
+  const ref = args[1] ?? null
+  const checks = parseE2EChecks(loadE2ESource(ref))
+  const defaultIds = checks.filter((c) => !c.optIn).map((c) => c.id)
+  if (defaultIds.some((id) => id.startsWith('<'))) {
+    console.error('check-counts: encountered dynamic check ID in src/spikes/e2e.ts')
+    process.exit(1)
+  }
+  console.log(JSON.stringify(defaultIds))
+  process.exit(0)
+}
+
+const e2eSource = loadE2ESource(null)
 const progressSource = fs.readFileSync(progressPath, 'utf8')
 
 const checks = parseE2EChecks(e2eSource)
