@@ -241,6 +241,8 @@ export const zhHant: Messages = {
     accessibility: '輔助使用',
     noAccessibility: '這本書未提供輔助使用資訊。',
     description: '簡介',
+    restorePrevious: '復原上一版本',
+    restoreFailed: (reason: string) => `無法復原上一版本 · ${reason}`,
     sizeMB: (n: string) => `${n} MB`,
     sizeKB: (n: string) => `${n} KB`,
     a11y: {
@@ -290,6 +292,11 @@ export const zhHant: Messages = {
     addedDamaged: (title: string, n: number) => `已加入「${title}」 · ${n} 個章節已損毀`,
     alreadyInLibrary: (path: string) => `「${fileName(path)}」已在你的書庫中`,
     replaced: (title: string) => `已用較新的檔案更新「${title}」`,
+    replacedDamaged: (title: string, n: number) =>
+      `已用較新的檔案更新「${title}」 · ${n} 個章節已損毀`,
+    keepBoth: '保留兩者',
+    undo: '還原',
+    replaceActionFailed: (reason: string) => `無法更新書庫 · ${reason}`,
     drm: (path: string) => `「${fileName(path)}」受 DRM 保護，無法在 Linen 中打開`,
     hostile: (path: string) => `「${fileName(path)}」無法安全打開，未加入`,
     rejected: (path: string, reason: string) => `無法打開「${fileName(path)}」 · ${reason}`,

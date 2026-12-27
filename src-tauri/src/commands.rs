@@ -3,8 +3,11 @@
 //! Errors are returned as `CommandError` values the frontend can act on; a
 //! failed write is never swallowed (E5).
 
-use crate::import::{import_book, ImportOutcome, Library};
-use crate::store::{BookRow, Store, StoreError};
+use crate::import::{
+    delete_unreferenced_files, import_book, keep_both_replacement, undo_replacement, ImportOutcome,
+    KeepBothResult, Library,
+};
+use crate::store::{now_ms, BookRow, Store, StoreError, REPLACEMENT_RETENTION_MS};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -77,6 +80,8 @@ impl From<crate::import::ImportError> for CommandError {
             crate::import::ImportError::Io(io) => CommandError::SaveFailed {
                 message: io.to_string(),
             },
+            crate::import::ImportError::NotFound(message)
+            | crate::import::ImportError::Conflict(message) => CommandError::Failed { message },
         }
     }
 }
@@ -140,20 +145,25 @@ pub fn refresh_existing_book_damage(store: &mut Store, library: &Library) {
     let _ = store.set_setting(FLAG, "1");
 }
 
-/// G4 (provisional): books removed in an earlier session go for good at launch,
-/// with their files and covers. Only files inside the library are deleted.
+/// G4 (provisional), B3 (item 130(a)): books removed in an earlier session and
+/// replacement snapshots older than 14 days go at launch. Only unreferenced files
+/// inside the library are deleted.
 pub fn purge_removed(store: &mut Store, library: &Library) {
-    let Ok(gone) = store.purge_removed() else {
-        return;
-    };
-    for (file, cover) in gone {
-        if let Some(p) = library.book_file(&file) {
-            let _ = std::fs::remove_file(p);
-        }
-        if let Some(p) = cover.as_deref().and_then(|c| library.cover_file(c)) {
-            let _ = std::fs::remove_file(p);
-        }
+    purge_removed_at(store, library, now_ms());
+}
+
+fn purge_removed_at(store: &mut Store, library: &Library, now: i64) {
+    let mut candidates: Vec<(Option<String>, Option<String>)> = store
+        .purge_removed()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(f, c)| (Some(f), c))
+        .collect();
+    let cutoff = now.saturating_sub(REPLACEMENT_RETENTION_MS);
+    if let Ok(expired) = store.purge_expired_replacements(cutoff) {
+        candidates.extend(expired.into_iter().map(|(f, c)| (Some(f), c)));
     }
+    delete_unreferenced_files(store, library, candidates);
 }
 
 #[tauri::command]
@@ -198,6 +208,59 @@ pub fn import_paths(state: &AppState, paths: &[PathBuf]) -> CmdResult<Vec<Import
 pub fn library_import(state: State<AppState>, paths: Vec<String>) -> CmdResult<Vec<ImportResult>> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     import_paths(&state, &paths)
+}
+
+fn replace_undo_inner(
+    state: &AppState,
+    book_id: &str,
+    expected_content_hash: Option<&str>,
+) -> CmdResult<BookRow> {
+    // Lock ordering: always acquire `open_book` before `store`.
+    let mut open = state.open_book.lock().unwrap();
+    let mut store = state.store.lock().unwrap();
+    state.ensure_not_restoring()?;
+    let restored = undo_replacement(&mut store, &state.library, book_id, expected_content_hash)?;
+    if open.as_ref().is_some_and(|(id, _)| id == book_id) {
+        *open = None;
+    }
+    Ok(restored)
+}
+
+fn replace_keep_both_inner(
+    state: &AppState,
+    book_id: &str,
+    expected_content_hash: Option<&str>,
+) -> CmdResult<KeepBothResult> {
+    // Lock ordering: always acquire `open_book` before `store`.
+    let mut open = state.open_book.lock().unwrap();
+    let mut store = state.store.lock().unwrap();
+    state.ensure_not_restoring()?;
+    let kept = keep_both_replacement(&mut store, &state.library, book_id, expected_content_hash)?;
+    if open.as_ref().is_some_and(|(id, _)| id == book_id) {
+        *open = None;
+    }
+    Ok(kept)
+}
+
+/// B3, item 130(a): restore the prior edition saved for `book_id`.
+#[tauri::command]
+pub fn library_replace_undo(
+    state: State<AppState>,
+    book_id: String,
+    expected_content_hash: Option<String>,
+) -> CmdResult<BookRow> {
+    replace_undo_inner(&state, &book_id, expected_content_hash.as_deref())
+}
+
+/// B3, item 130(a): split a replacement snapshot into two books, keeping original
+/// annotations intact on the original edition.
+#[tauri::command]
+pub fn library_replace_keep_both(
+    state: State<AppState>,
+    book_id: String,
+    expected_content_hash: Option<String>,
+) -> CmdResult<KeepBothResult> {
+    replace_keep_both_inner(&state, &book_id, expected_content_hash.as_deref())
 }
 
 /// The book file inside the library, or an error for anything outside it.
@@ -1243,6 +1306,7 @@ pub fn opened_take(pending: State<PendingOpens>) -> Vec<ImportResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// G4 (provisional): a book removed in an earlier session goes at launch with its
     /// copied file, cover and annotations; files outside the library are never touched.
@@ -1297,6 +1361,181 @@ mod tests {
         };
         assert_eq!(count("SELECT COUNT(*) FROM books"), 0);
         assert_eq!(count("SELECT COUNT(*) FROM annotations"), 0);
+    }
+
+    /// B3, item 130(a): expired (>= 14d) replacement snapshots are purged and only
+    /// unreferenced superseded files are deleted; fresh snapshots (< 14d) survive.
+    #[test]
+    fn purge_removes_expired_replacements_only_when_unreferenced() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::new(dir.path()).unwrap();
+        let mut store = Store::open(&dir.path().join("linen.db")).unwrap();
+        let now = 20 * REPLACEMENT_RETENTION_MS;
+        let expired_at = now - REPLACEMENT_RETENTION_MS;
+        let fresh_at = now - REPLACEMENT_RETENTION_MS + 1;
+
+        let f_expired = library.books_dir.join("exp-old.epub");
+        let c_expired = library.covers_dir.join("exp-old.png");
+        let f_shared = library.books_dir.join("shared.epub");
+        let f_fresh = library.books_dir.join("fresh-old.epub");
+        let c_fresh = library.covers_dir.join("fresh-old.png");
+        let f_cur = library.books_dir.join("cur.epub");
+        let f_rem_cur = library.books_dir.join("rem-cur.epub");
+        let f_rem_old = library.books_dir.join("rem-old.epub");
+        for f in [
+            &f_expired, &c_expired, &f_shared, &f_fresh, &c_fresh, &f_cur, &f_rem_cur, &f_rem_old,
+        ] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let insert_book = |s: &Store, id: &str, hash: &str, file: &Path| {
+            s.conn()
+                .execute(
+                    "INSERT INTO books (id, content_hash, file_path, title, title_source, added_at)
+                     VALUES (?1, ?2, ?3, ?1, 'package', 0)",
+                    rusqlite::params![id, hash, file.to_string_lossy()],
+                )
+                .unwrap();
+        };
+        let insert_snap = |s: &Store, id: &str, file: &Path, cover: Option<&Path>, at: i64| {
+            s.conn()
+                .execute(
+                    "INSERT INTO book_replacements (book_id, prior_hash, prior_file_path,
+                         prior_cover_path, book_json, position_json, damage_json,
+                         annotations_json, replaced_at)
+                     VALUES (?1, 'old-h', ?2, ?3, '{}', NULL, '[]', '[]', ?4)",
+                    rusqlite::params![
+                        id,
+                        file.to_string_lossy(),
+                        cover.map(|c| c.to_string_lossy().into_owned()),
+                        at
+                    ],
+                )
+                .unwrap();
+        };
+        insert_book(&store, "b-exp", "h1", &f_cur);
+        insert_snap(&store, "b-exp", &f_expired, Some(&c_expired), expired_at);
+        insert_book(&store, "b-shared-owner", "h2", &f_shared);
+        insert_snap(&store, "b-shared-owner", &f_shared, None, expired_at);
+        insert_book(&store, "b-fresh", "h3", &f_cur);
+        insert_snap(&store, "b-fresh", &f_fresh, Some(&c_fresh), fresh_at);
+        insert_book(&store, "b-rem", "h4", &f_rem_cur);
+        insert_snap(&store, "b-rem", &f_rem_old, None, fresh_at);
+        store.remove_book("b-rem").unwrap();
+
+        purge_removed_at(&mut store, &library, now);
+
+        assert!(!f_expired.exists() && !c_expired.exists());
+        assert!(f_shared.exists(), "still referenced by books row");
+        assert!(f_fresh.exists() && c_fresh.exists(), "< 14 days kept");
+        assert!(
+            !f_rem_cur.exists() && !f_rem_old.exists(),
+            "removed book and its snapshot deleted"
+        );
+        assert!(!store.book("b-exp").unwrap().unwrap().has_replacement);
+        assert!(
+            !store
+                .book("b-shared-owner")
+                .unwrap()
+                .unwrap()
+                .has_replacement
+        );
+        assert!(store.book("b-fresh").unwrap().unwrap().has_replacement);
+    }
+
+    #[test]
+    fn replace_undo_and_keep_both_close_open_book_only_when_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::new(dir.path()).unwrap();
+        let store = Store::open(&dir.path().join("linen.db")).unwrap();
+        let v1 = library.books_dir.join("b1-old.epub");
+        let v2 = library.books_dir.join("b1-new.epub");
+        let make_zip = |p: &Path| {
+            let mut zw = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
+            zw.start_file("a.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut zw, b"ok").unwrap();
+            zw.finish().unwrap();
+        };
+        make_zip(&v1);
+        make_zip(&v2);
+        let snap_book = |hash: &str, path: &Path| crate::store::BookSnapshot {
+            id: "b1".into(),
+            content_hash: hash.into(),
+            package_identifier: Some("urn:test:b1".into()),
+            file_path: path.to_string_lossy().into_owned(),
+            title: "Book".into(),
+            title_source: "package".into(),
+            authors: "[]".into(),
+            language: Some("en".into()),
+            page_direction: "default".into(),
+            writing_mode: None,
+            layout: "reflowable".into(),
+            has_page_list: 0,
+            a11y_metadata: "[]".into(),
+            cover_path: None,
+            generated_cover_tint: None,
+            added_at: 1,
+            opened_at: None,
+            finished_at: None,
+            replaced_at: None,
+            removed_at: None,
+        };
+        let seed = |s: &Store| {
+            s.conn()
+                .execute("DELETE FROM book_replacements", [])
+                .unwrap();
+            s.conn().execute("DELETE FROM books", []).unwrap();
+            s.conn()
+                .execute(
+                    "INSERT INTO books (id, content_hash, file_path, title, title_source, added_at)
+                     VALUES ('b1', 'h2', ?1, 'Book', 'package', 2)",
+                    [v2.to_string_lossy().as_ref()],
+                )
+                .unwrap();
+            let book_json = serde_json::to_string(&snap_book("h1", &v1)).unwrap();
+            s.conn()
+                .execute(
+                    "INSERT INTO book_replacements (book_id, prior_hash, prior_file_path,
+                         prior_cover_path, book_json, position_json, damage_json,
+                         annotations_json, replaced_at)
+                     VALUES ('b1', 'h1', ?1, NULL, ?2, NULL, '[]', '[]', 10)",
+                    rusqlite::params![v1.to_string_lossy().as_ref(), book_json],
+                )
+                .unwrap();
+        };
+        let open_archive =
+            |p: &Path| zip::ZipArchive::new(std::fs::File::open(p).unwrap()).unwrap();
+        seed(&store);
+        let state = AppState {
+            store: Mutex::new(store),
+            library,
+            open_book: Mutex::new(Some(("other".into(), open_archive(&v2)))),
+            restoring: std::sync::atomic::AtomicBool::new(false),
+            backup_op: Mutex::new(()),
+        };
+        // Non-matching open book stays open.
+        replace_undo_inner(&state, "b1", Some("h2")).unwrap();
+        assert_eq!(
+            state
+                .open_book
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(id, _)| id.as_str()),
+            Some("other")
+        );
+        // Matching open book closes on Undo (and keep-both).
+        make_zip(&v2);
+        seed(&state.store.lock().unwrap());
+        *state.open_book.lock().unwrap() = Some(("b1".into(), open_archive(&v2)));
+        replace_undo_inner(&state, "b1", Some("h2")).unwrap();
+        assert!(state.open_book.lock().unwrap().is_none());
+
+        make_zip(&v2);
+        seed(&state.store.lock().unwrap());
+        *state.open_book.lock().unwrap() = Some(("b1".into(), open_archive(&v2)));
+        replace_keep_both_inner(&state, "b1", Some("h2")).unwrap();
+        assert!(state.open_book.lock().unwrap().is_none());
     }
 
     /// E5: a full disk surfaces as SaveFailed, and the same write succeeds once space returns.

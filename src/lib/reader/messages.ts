@@ -22,6 +22,8 @@ export interface MessageAction {
 export interface MessageInput {
   text: string
   action?: MessageAction
+  /** Optional second action placed before `action` (e.g. Keep both alongside Undo). */
+  secondaryAction?: MessageAction
   /** Assertive only for failures the reader must act on (for example a failed save). */
   politeness?: 'polite' | 'assertive'
   /** Messages that must stay until handled (E5 save failure) have no timer. */
@@ -35,6 +37,7 @@ export interface Message extends Required<
 > {
   id: number
   action?: MessageAction
+  secondaryAction?: MessageAction
   closedLabel?: string
   /** Time left on the timer, frozen while paused. */
   remainingMs: number
@@ -88,6 +91,7 @@ export class MessageQueue {
       id: this.#nextId++,
       text: input.text,
       action: input.action,
+      secondaryAction: input.secondaryAction,
       closedLabel: input.closedLabel,
       politeness: input.politeness ?? 'polite',
       persistent: input.persistent ?? false,
@@ -144,10 +148,20 @@ export class MessageQueue {
 
   /** Run a message's action (from its button, its shortcut or Recently closed) and retire it. */
   act(id: number): boolean {
+    return this.#runAction(id, (m) => m.action)
+  }
+
+  /** Run a message's secondary action and retire the message. */
+  actSecondary(id: number): boolean {
+    return this.#runAction(id, (m) => m.secondaryAction)
+  }
+
+  #runAction(id: number, pick: (m: Message) => MessageAction | undefined): boolean {
     const all = [this.#current, ...this.#pending, ...this.#recentlyClosed]
     const m = all.find((x) => x?.id === id)
-    if (!m?.action) return false
-    m.action.run()
+    const action = m ? pick(m) : undefined
+    if (!action) return false
+    action.run()
     this.#recentlyClosed = this.#recentlyClosed.filter((x) => x.id !== id)
     if (this.#current?.id === id) {
       this.#current = null
@@ -163,7 +177,8 @@ export class MessageQueue {
     this.#current = m
     this.#shownAt = this.#now()
     this.#paused.clear()
-    this.#announcer?.announce(m.action ? `${m.text}. ${m.action.label}` : m.text, m.politeness)
+    const labels = [m.secondaryAction?.label, m.action?.label].filter(Boolean).join('. ')
+    this.#announcer?.announce(labels ? `${m.text}. ${labels}` : m.text, m.politeness)
     this.#emit()
   }
 

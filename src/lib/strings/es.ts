@@ -251,6 +251,8 @@ export const es: Messages = {
     accessibility: 'Accesibilidad',
     noAccessibility: 'El libro no incluye información de accesibilidad.',
     description: 'Descripción',
+    restorePrevious: 'Restaurar edición anterior',
+    restoreFailed: (reason: string) => `No se pudo restaurar la edición anterior · ${reason}`,
     sizeMB: (n: string) => `${n} MB`,
     sizeKB: (n: string) => `${n} KB`,
     a11y: {
@@ -301,6 +303,11 @@ export const es: Messages = {
       `Se añadió “${title}” · ${plural(n, { one: `${n} capítulo dañado`, other: `${n} capítulos dañados` })}`,
     alreadyInLibrary: (path: string) => `“${fileName(path)}” ya está en tu biblioteca`,
     replaced: (title: string) => `Se actualizó “${title}” con un archivo más reciente`,
+    replacedDamaged: (title: string, n: number) =>
+      `Se actualizó “${title}” con un archivo más reciente · ${plural(n, { one: `${n} capítulo dañado`, other: `${n} capítulos dañados` })}`,
+    keepBoth: 'Conservar ambos',
+    undo: 'Deshacer',
+    replaceActionFailed: (reason: string) => `No se pudo actualizar la biblioteca · ${reason}`,
     drm: (path: string) =>
       `“${fileName(path)}” está protegido con DRM y no se puede abrir en Linen`,
     hostile: (path: string) =>

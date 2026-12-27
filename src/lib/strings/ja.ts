@@ -244,6 +244,8 @@ export const ja: Messages = {
     accessibility: 'アクセシビリティ',
     noAccessibility: 'このブックにはアクセシビリティ情報がありません。',
     description: '説明',
+    restorePrevious: '前の版を復元',
+    restoreFailed: (reason: string) => `前の版を復元できませんでした · ${reason}`,
     sizeMB: (n: string) => `${n} MB`,
     sizeKB: (n: string) => `${n} KB`,
     a11y: {
@@ -293,6 +295,11 @@ export const ja: Messages = {
     addedDamaged: (title: string, n: number) => `「${title}」を追加しました · ${n}章が破損`,
     alreadyInLibrary: (path: string) => `「${fileName(path)}」はすでにライブラリにあります`,
     replaced: (title: string) => `「${title}」を新しいファイルからアップデートしました`,
+    replacedDamaged: (title: string, n: number) =>
+      `「${title}」を新しいファイルからアップデートしました · ${n}章が破損`,
+    keepBoth: '両方を残す',
+    undo: '取り消す',
+    replaceActionFailed: (reason: string) => `ライブラリを更新できませんでした · ${reason}`,
     drm: (path: string) => `「${fileName(path)}」は DRM で保護されているため、Linen では開けません`,
     hostile: (path: string) => `「${fileName(path)}」は安全に開けないため、追加されませんでした`,
     rejected: (path: string, reason: string) =>

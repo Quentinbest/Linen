@@ -28,6 +28,7 @@
     onopen,
     onopenbook,
     onchanged,
+    onrestoreprevious,
   }: {
     books: Book[]
     dropActive: boolean
@@ -38,6 +39,8 @@
     onopenbook: (book: Book, cover?: HTMLElement | null) => void
     /** The library changed in the core (a book removed or restored). */
     onchanged: () => Promise<void>
+    /** B3, item 130(a): restore the prior edition via App.svelte so warm Reader saves stay suppressed. */
+    onrestoreprevious: (book: Book) => Promise<void>
   } = $props()
 
   let query = $state('')
@@ -348,7 +351,7 @@
     </section>
   {/if}
 </main>
-<BookInfo book={infoFor} onclose={() => (infoFor = null)} />
+<BookInfo book={infoFor} onclose={() => (infoFor = null)} onrestore={onrestoreprevious} />
 <DamagedBook
   book={damagedFor}
   onread={readAnyway}

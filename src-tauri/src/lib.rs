@@ -105,6 +105,8 @@ pub fn run() {
             tauri::generate_handler![
                 commands::library_list,
                 commands::library_import,
+                commands::library_replace_undo,
+                commands::library_replace_keep_both,
                 commands::book_bytes,
                 commands::book_entries,
                 commands::book_entry,

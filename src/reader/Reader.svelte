@@ -1670,13 +1670,24 @@
 
   // ---- progress (N5, 1 s debounce, blur, quit)
   let saveTimer = 0
+  let suppressSave = false
   function saveNow() {
     clearTimeout(saveTimer)
+    // B3, item 130(a): suppress teardown/blur saves when rolling back or splitting a replacement.
+    if (suppressSave) return
     const l = location
     if (!l?.cfi) return
     void writes.write(`position:${book.id}`, () =>
       ipc.positionSave(book.id, l.cfi, l.fraction, l.chapterLabel || null),
     )
+  }
+  export function setSaveSuppressed(suppressed: boolean) {
+    suppressSave = suppressed
+    if (suppressed) clearTimeout(saveTimer)
+  }
+  export async function flushPendingSave(): Promise<void> {
+    saveNow()
+    await writes.idle()
   }
   function saveSoon() {
     clearTimeout(saveTimer)

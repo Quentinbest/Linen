@@ -10,8 +10,15 @@ function reasonText(code: string, args: string[], fallback: string): string {
   return typeof m === 'function' ? m(...args) : (m ?? fallback)
 }
 
-export function importMessages(results: ImportResult[]): MessageInput[] {
-  const out: MessageInput[] = []
+export interface ImportMessage extends MessageInput {
+  /** B3, item 130(a): set for replaced books so the UI can attach Keep both and Undo. */
+  bookId?: string
+  expectedHash?: string
+  replaced?: boolean
+}
+
+export function importMessages(results: ImportResult[]): ImportMessage[] {
+  const out: ImportMessage[] = []
   for (const { path, outcome } of results) {
     switch (outcome.kind) {
       case 'imported':
@@ -22,7 +29,15 @@ export function importMessages(results: ImportResult[]): MessageInput[] {
         out.push({ text: t.import.alreadyInLibrary(path) })
         break
       case 'replaced':
-        out.push({ text: t.import.replaced(outcome.title) })
+        out.push({
+          text:
+            outcome.damaged > 0
+              ? t.import.replacedDamaged(outcome.title, outcome.damaged)
+              : t.import.replaced(outcome.title),
+          bookId: outcome.book_id,
+          expectedHash: outcome.content_hash,
+          replaced: true,
+        })
         break
       case 'rejected':
         out.push({

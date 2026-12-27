@@ -8,7 +8,8 @@
   import Library from './app/Library.svelte'
   import Reader from './reader/Reader.svelte'
   import { importMessages } from './app/importFeedback'
-  import { ipc, type Book, type ImportResult } from './app/ipc'
+  import { ipc, isCommandError, type Book, type ImportResult } from './app/ipc'
+  import { runReplacementAction } from './app/replacement'
   import { installMenuBar } from './app/menubar'
   import { refreshLayoutLabels } from './app/keyLabels'
   import CommandPalette from './app/CommandPalette.svelte'
@@ -34,6 +35,7 @@
   let reading: Book | null = $state(null)
   /** S14: the last book read stays open behind the library, so returning to it is instant. */
   let warm: Book | null = $state(null)
+  let readerRef: ReturnType<typeof Reader> | undefined = $state()
   /** D7-WebKit: a book was opened on a WebKit too old for the reader engine. */
   let webkitTooOld = $state(false)
   let dropActive = $state(false)
@@ -154,13 +156,63 @@
     showResults(await ipc.libraryImport(epubs))
   }
 
+  async function applyReplacementAction(
+    mode: 'undo' | 'keepBoth',
+    bookId: string,
+    expectedHash: string | null,
+  ) {
+    const matchesWarm = warm?.id === bookId && (!expectedHash || warm.content_hash === expectedHash)
+    await runReplacementAction({
+      mode,
+      bookId,
+      reader: matchesWarm ? (readerRef ?? null) : null,
+      writes,
+      invokeAction: () =>
+        mode === 'keepBoth'
+          ? ipc.libraryReplaceKeepBoth(bookId, expectedHash)
+          : ipc.libraryReplaceUndo(bookId, expectedHash),
+      refresh,
+    })
+  }
+
+  function runToastReplaceAction(
+    mode: 'undo' | 'keepBoth',
+    bookId: string,
+    expectedHash: string | null,
+  ) {
+    void applyReplacementAction(mode, bookId, expectedHash).catch((e) => {
+      messages.push({
+        text: t.import.replaceActionFailed(isCommandError(e) ? e.message : String(e)),
+        politeness: 'assertive',
+      })
+    })
+  }
+
   function showResults(results: ImportResult[], openSingle = false) {
     // Opening a book that is already in the library needs no message: it just opens (E8).
     const shown =
       openSingle && results.length === 1
         ? results.filter((r) => r.outcome.kind !== 'alreadyInLibrary')
         : results
-    for (const m of importMessages(shown)) messages.push(m)
+    for (const m of importMessages(shown)) {
+      if (m.replaced && m.bookId) {
+        const bookId = m.bookId
+        const expectedHash = m.expectedHash ?? null
+        messages.push({
+          ...m,
+          secondaryAction: {
+            label: t.import.keepBoth,
+            run: () => runToastReplaceAction('keepBoth', bookId, expectedHash),
+          },
+          action: {
+            label: t.import.undo,
+            run: () => runToastReplaceAction('undo', bookId, expectedHash),
+          },
+        })
+      } else {
+        messages.push(m)
+      }
+    }
     void refresh().then(() => {
       // E8: a single book opened from the OS goes straight to the reader.
       if (!openSingle || results.length !== 1) return
@@ -406,6 +458,7 @@
     <!-- S14: behind the library the book stays warm: hidden and inert, not unloaded. -->
     <div class="reader-layer" class:warm={!reading} inert={!reading}>
       <Reader
+        bind:this={readerRef}
         book={warm}
         active={reading !== null}
         {messages}
@@ -430,6 +483,7 @@
     onopen={() => void openBookDialog()}
     onopenbook={openBook}
     onchanged={refresh}
+    onrestoreprevious={(book) => applyReplacementAction('undo', book.id, book.content_hash)}
   />
 {/if}
 <CommandPalette open={paletteOpen} {registry} {messages} onclose={() => (paletteOpen = false)} />
