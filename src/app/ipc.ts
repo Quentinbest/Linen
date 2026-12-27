@@ -108,6 +108,11 @@ export const ipc = {
   /** §6.4: first paint of the library or of the resumed book (timed in test builds). */
   startupMark: (what: 'library' | 'book') => invoke<void>('startup_mark', { what }),
   libraryFolderShow: () => invoke<void>('library_folder_show'),
+  /** D2, item 132: create a verified backup inside `destDir`, or restore from `backupDir`. */
+  libraryBackupCreate: (destDir: string) =>
+    invoke<BackupResult>('library_backup_create', { destDir }),
+  libraryBackupRestore: (backupDir: string) =>
+    invoke<RestoreResult>('library_backup_restore', { backupDir }),
   crashLogExists: () => invoke<boolean>('crash_log_exists'),
   crashLogShow: () => invoke<void>('crash_log_show'),
   appRestart: () => invoke<void>('app_restart'),
@@ -163,6 +168,28 @@ export interface DictHit {
   generation: string
   headword: string
   forWord: string | null
+}
+
+/** D2, item 132: metadata stored in `backup.json` beside `linen.db`. */
+export interface BackupManifest {
+  version: number
+  created_at: string
+  app_version: string
+  schema_version: number
+  db_sha256: string
+  book_count: number
+  reason: string
+}
+
+export interface BackupResult {
+  path: string
+  manifest: BackupManifest
+}
+
+export interface RestoreResult {
+  restored_from: string
+  before_restore_path: string
+  manifest: BackupManifest
 }
 
 /** DX3: why a dictionary could not be added. */

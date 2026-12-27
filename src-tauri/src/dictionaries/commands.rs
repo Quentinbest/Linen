@@ -52,19 +52,33 @@ fn failed(e: impl std::fmt::Display) -> DictError {
     }
 }
 
-fn active(state: &AppState) -> Vec<String> {
-    state
+fn active(state: &AppState) -> Result<Vec<String>, String> {
+    if state.is_restoring() {
+        return Err("library restore is in progress".into());
+    }
+    let store = state
         .store
         .lock()
-        .unwrap()
+        .map_err(|_| "store lock poisoned".to_owned())?;
+    if state.is_restoring() {
+        return Err("library restore is in progress".into());
+    }
+    store
         .dictionaries()
         .map(|d| d.into_iter().map(|d| d.generation).collect())
-        .unwrap_or_default()
+        .map_err(|e| e.to_string())
+}
+
+fn collect_active(state: &AppState, dicts: &DictState, staging: bool) {
+    match active(state) {
+        Ok(generations) => dicts.collect(&generations, staging),
+        Err(e) => log::warn!("dictionaries: skipping collection ({e})"),
+    }
 }
 
 /// At launch: half-built and unused generations go (DX2).
 pub fn recover(state: &AppState, dicts: &DictState) {
-    dicts.collect(&active(state), true);
+    collect_active(state, dicts, true);
 }
 
 #[tauri::command]
@@ -80,6 +94,9 @@ pub async fn dict_import(app: tauri::AppHandle, path: String) -> Result<Dictiona
         let state = app.state::<AppState>();
         let dicts = app.state::<DictState>();
         let _one = dicts.importing.lock().unwrap();
+        if state.is_restoring() {
+            return Err(failed("library restore is in progress"));
+        }
         dicts.cancel.store(false, Ordering::Relaxed);
         let src = generation::sources(std::path::Path::new(&path))?;
         // DX1: the same file again is already installed.
@@ -110,12 +127,12 @@ pub async fn dict_import(app: tauri::AppHandle, path: String) -> Result<Dictiona
         match activated {
             Ok((row, _replaced)) => {
                 // The replaced generation goes when no open entry uses it (DX2).
-                dicts.collect(&active(&state), false);
+                collect_active(&state, &dicts, false);
                 Ok(row)
             }
             Err(e) => {
                 // Not activated: the new generation is not referenced; remove it.
-                dicts.collect(&active(&state), false);
+                collect_active(&state, &dicts, false);
                 Err(failed(e))
             }
         }
@@ -135,13 +152,14 @@ pub fn dict_remove(
     dicts: State<DictState>,
     id: String,
 ) -> Result<(), DictError> {
-    state
-        .store
-        .lock()
-        .unwrap()
-        .dictionary_remove(&id)
-        .map_err(failed)?;
-    dicts.collect(&active(&state), false);
+    {
+        let mut store = state.store.lock().unwrap();
+        if state.is_restoring() {
+            return Err(failed("library restore is in progress"));
+        }
+        store.dictionary_remove(&id).map_err(failed)?;
+    }
+    collect_active(&state, &dicts, false);
     Ok(())
 }
 
@@ -218,11 +236,42 @@ pub async fn dict_lookup(app: tauri::AppHandle, text: String) -> Result<Vec<Dict
 /// The peek closed: its generations may go if they were replaced meanwhile (DX2).
 #[tauri::command]
 pub fn dict_release(state: State<AppState>, dicts: State<DictState>, generations: Vec<String>) {
+    if state.is_restoring() {
+        return;
+    }
     let mut any = false;
     for g in &generations {
         any |= dicts.unpin(g);
     }
     if any {
-        dicts.collect(&active(&state), false);
+        collect_active(&state, &dicts, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::Library;
+    use crate::store::Store;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+
+    #[test]
+    fn active_returns_err_on_detached_store_and_never_empty_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::new(dir.path()).unwrap();
+        let mut store = Store::open(&dir.path().join("linen.db")).unwrap();
+        store.detach_for_restore().unwrap();
+        let state = AppState {
+            store: Mutex::new(store),
+            library,
+            open_book: Mutex::new(None),
+            restoring: AtomicBool::new(false),
+            backup_op: Mutex::new(()),
+        };
+        assert!(active(&state).is_err());
+
+        state.restoring.store(true, Ordering::SeqCst);
+        assert!(active(&state).is_err());
     }
 }

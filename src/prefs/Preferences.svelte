@@ -6,10 +6,11 @@
   import { getVersion } from '@tauri-apps/api/app'
   import { emit } from '@tauri-apps/api/event'
   import { open } from '@tauri-apps/plugin-dialog'
+  import Modal from '../components/Modal.svelte'
   import Switch from '../components/Switch.svelte'
   import { AVAILABLE, LANGUAGE_NAMES, locale, t, type Locale } from '../lib/strings'
   import { LANGUAGE_SETTING, SYSTEM, negotiate } from '../lib/strings/negotiate'
-  import { ipc } from '../app/ipc'
+  import { ipc, isCommandError } from '../app/ipc'
   import { applyTheme, type ThemeChoice } from '../app/theme'
   import { changeSetting as change, onSettingChanged } from '../app/settingsSync'
   import { TEXT_SIZES, DEFAULT_TEXT_SIZE } from '../reader/textSizes'
@@ -64,6 +65,10 @@
   /** D1: a crash log on this Mac, if anything has been written to it. */
   let crashLog = $state(false)
   let status = $state('')
+  /** D2, item 132: library backup and restore state. */
+  let backupBusy = $state(false)
+  let backupStatus = $state('')
+  let restoreCandidate = $state<string | null>(null)
   let loaded = false
 
   const choice = <T extends string>(label: string, options: [T, string][]) => ({ label, options })
@@ -125,6 +130,49 @@
     if (typeof dir !== 'string') return
     const n = await exportAllAnnotations(dir)
     status = n ? t.prefs.exported(n) : t.prefs.nothingToExport
+  }
+
+  function errorMessage(e: unknown): string {
+    if (typeof e === 'string') return e
+    if (isCommandError(e)) return e.message
+    return e instanceof Error ? e.message : String(e)
+  }
+
+  async function createBackup() {
+    const dir = await open({ directory: true, title: t.prefs.backupCreate })
+    if (typeof dir !== 'string') return
+    backupBusy = true
+    backupStatus = ''
+    try {
+      const result = await ipc.libraryBackupCreate(dir)
+      backupStatus = t.prefs.backupCreated(result.path)
+    } catch (e) {
+      backupStatus = t.prefs.backupFailed(errorMessage(e))
+    } finally {
+      backupBusy = false
+    }
+  }
+
+  async function pickRestoreBackup() {
+    const dir = await open({ directory: true, title: t.prefs.backupRestore })
+    if (typeof dir !== 'string') return
+    backupStatus = ''
+    restoreCandidate = dir
+  }
+
+  async function confirmRestore() {
+    const dir = restoreCandidate
+    restoreCandidate = null
+    if (!dir) return
+    backupBusy = true
+    backupStatus = ''
+    try {
+      const result = await ipc.libraryBackupRestore(dir)
+      backupStatus = t.prefs.restoreDone(result.before_restore_path)
+    } catch (e) {
+      backupStatus = t.prefs.restoreFailed(errorMessage(e))
+      backupBusy = false
+    }
   }
 
   function onkeydown(e: KeyboardEvent, i: number) {
@@ -289,6 +337,25 @@
         </div>
       </div>
       <div class="field">
+        <span class="label">{t.prefs.backup}</span>
+        <div class="actions">
+          <button
+            type="button"
+            class="btn"
+            disabled={backupBusy}
+            onclick={() => void createBackup()}>{t.prefs.backupCreate}</button
+          >
+          <button
+            type="button"
+            class="btn"
+            disabled={backupBusy}
+            onclick={() => void pickRestoreBackup()}>{t.prefs.backupRestore}</button
+          >
+        </div>
+        <p class="help">{t.prefs.backupHelp}</p>
+        {#if backupStatus}<p class="status" role="status">{backupStatus}</p>{/if}
+      </div>
+      <div class="field">
         <div>
           <button type="button" class="btn" onclick={() => void exportAll()}
             >{t.prefs.exportAll}</button
@@ -345,6 +412,29 @@
     {/if}
   </div>
 </div>
+
+<Modal
+  label={t.prefs.restoreConfirmTitle}
+  open={restoreCandidate !== null}
+  onclose={() => (restoreCandidate = null)}
+  width={440}
+>
+  {#if restoreCandidate}
+    <div class="sheet" data-restore-sheet>
+      <h2>{t.prefs.restoreConfirmTitle}</h2>
+      <p>{t.prefs.restoreConfirmBody}</p>
+      <code class="path">{restoreCandidate}</code>
+      <div class="buttons">
+        <button type="button" class="btn" onclick={() => (restoreCandidate = null)}
+          >{t.prefs.restoreCancel}</button
+        >
+        <button type="button" class="btn primary" onclick={() => void confirmRestore()}
+          >{t.prefs.restoreConfirm}</button
+        >
+      </div>
+    </div>
+  {/if}
+</Modal>
 
 {#snippet radios<T extends string>(
   group: { label: string; options: [T, string][] },
@@ -475,6 +565,38 @@
     background: var(--raised);
     color: var(--ink);
     font: 500 13px var(--font-ui);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+  }
+  .btn.primary {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--ground);
+    font-weight: 600;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 20px;
+    font-family: var(--font-ui);
+    color: var(--ink);
+  }
+  .sheet h2 {
+    margin: 0;
+    font-size: 17px;
+  }
+  .buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
   }
   .path {
     font:

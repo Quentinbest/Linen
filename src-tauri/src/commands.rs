@@ -14,6 +14,25 @@ pub struct AppState {
     pub library: Library,
     /// L17: the open book's validated archive, read entry by entry (one book open, B7).
     pub open_book: Mutex<Option<(String, zip::ZipArchive<std::fs::File>)>>,
+    /// D2, item 132: set before detaching the SQLite store for restore until restart exits.
+    pub restoring: std::sync::atomic::AtomicBool,
+    /// D2, item 132: serializes backup creation and restore operations.
+    pub backup_op: Mutex<()>,
+}
+
+impl AppState {
+    pub fn is_restoring(&self) -> bool {
+        self.restoring.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn ensure_not_restoring(&self) -> CmdResult<()> {
+        if self.is_restoring() {
+            return Err(CommandError::Failed {
+                message: "library restore is in progress".into(),
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -84,6 +103,8 @@ pub fn init<R: Runtime>(app: &tauri::App<R>) -> Result<AppState, Box<dyn std::er
         store: Mutex::new(store),
         library,
         open_book: Mutex::new(None),
+        restoring: std::sync::atomic::AtomicBool::new(false),
+        backup_op: Mutex::new(()),
     })
 }
 
@@ -150,6 +171,7 @@ pub fn import_paths(state: &AppState, paths: &[PathBuf]) -> CmdResult<Vec<Import
     let mut results = Vec::new();
     {
         let mut store = state.store.lock().unwrap();
+        state.ensure_not_restoring()?;
         for path in paths {
             let outcome = import_book(&mut store, &state.library, path)?;
             results.push(ImportResult {
@@ -745,7 +767,9 @@ pub fn annotation_save(
     state: State<AppState>,
     annotation: crate::store::AnnotationRow,
 ) -> CmdResult<()> {
-    Ok(state.store.lock().unwrap().save_annotation(&annotation)?)
+    let mut store = state.store.lock().unwrap();
+    state.ensure_not_restoring()?;
+    Ok(store.save_annotation(&annotation)?)
 }
 
 /// G4 (provisional): Remove at once, with Undo; the file goes at the next launch.
@@ -795,6 +819,135 @@ pub fn library_folder_show(state: State<AppState>) -> CmdResult<()> {
         .map_err(|e| CommandError::Failed {
             message: e.to_string(),
         })
+}
+
+/// D2, item 132: create a verified library backup in `dest_dir` without holding
+/// `store.lock()` during directory cloning.
+#[tauri::command]
+pub async fn library_backup_create<R: Runtime>(
+    app: AppHandle<R>,
+    dest_dir: String,
+) -> Result<crate::backup::BackupResult, String> {
+    let dest = PathBuf::from(dest_dir);
+    if !dest.is_absolute() {
+        return Err("backup destination must be an absolute path".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _op = state
+            .backup_op
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        if state.is_restoring() {
+            return Err(crate::backup::BackupError::RestoreInProgress.to_string());
+        }
+        let root = state
+            .library
+            .books_dir
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "library folder has no parent directory".to_owned())?;
+        crate::backup::create_backup_into_dir(&root, &dest, "manual", |db_path| {
+            let store = state
+                .store
+                .lock()
+                .map_err(|_| crate::backup::BackupError::LockPoisoned)?;
+            if state.is_restoring() {
+                return Err(crate::backup::BackupError::RestoreInProgress);
+            }
+            crate::backup::snapshot_database(store.conn(), db_path)
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// D2, item 132: verify and stage `backup_dir`, close open book, dictionary, and DB
+/// handles, swap the restored library into place (moving the old library to
+/// `.before-restore-*`), and restart Linen directly so no stale window overwrites the
+/// restored database.
+#[tauri::command]
+pub async fn library_backup_restore<R: Runtime>(
+    app: AppHandle<R>,
+    backup_dir: String,
+) -> Result<crate::backup::RestoreResult, String> {
+    use std::sync::atomic::Ordering;
+    let source = PathBuf::from(backup_dir);
+    if !source.is_absolute() {
+        return Err("backup folder must be an absolute path".into());
+    }
+    let restart_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let dicts = app.state::<crate::dictionaries::state::DictState>();
+        // Lock ordering: `backup_op` -> `dicts.importing` -> `open_book` -> `store`.
+        let _op = state
+            .backup_op
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        let root = state
+            .library
+            .books_dir
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "library folder has no parent directory".to_owned())?;
+        let staged = crate::backup::stage_restore(&source, &root, crate::store::SCHEMA_VERSION)
+            .map_err(|e| e.to_string())?;
+        let lib_canon = staged.lib_canon.clone();
+        let _importing = dicts
+            .importing
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        let mut open = state
+            .open_book
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        state.restoring.store(true, Ordering::SeqCst);
+        *open = None;
+        dicts.clear_opened();
+        let _ = store.checkpoint_truncate();
+        if let Err(err) = store.detach_for_restore() {
+            state.restoring.store(false, Ordering::SeqCst);
+            return Err(err.to_string());
+        }
+        match crate::backup::swap_staged_restore(staged) {
+            Ok(result) => Ok(result),
+            Err(err) => match store.reopen_at(&lib_canon.join(crate::backup::DB_FILE)) {
+                Ok(()) => {
+                    state.restoring.store(false, Ordering::SeqCst);
+                    Err(err.to_string())
+                }
+                Err(reopen_err) => {
+                    // Keep `restoring == true` and restart so the app never stays detached.
+                    log::error!(
+                        "restore swap failed ({err}) and reopening library DB failed ({reopen_err}); restarting"
+                    );
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        handle.request_restart();
+                    });
+                    Err(format!(
+                        "{err}; reopening library database failed: {reopen_err}"
+                    ))
+                }
+            },
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Delay slightly so the IPC reply reaches Settings before restarting.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        restart_app.request_restart();
+    });
+    Ok(result)
 }
 
 /// D2 export: write one file into a folder the reader chose in the save dialog.
@@ -1013,12 +1166,9 @@ pub fn position_save(
     fraction: f64,
     chapter_label: Option<String>,
 ) -> CmdResult<()> {
-    Ok(state.store.lock().unwrap().save_position(
-        &book_id,
-        &cfi,
-        fraction,
-        chapter_label.as_deref(),
-    )?)
+    let mut store = state.store.lock().unwrap();
+    state.ensure_not_restoring()?;
+    Ok(store.save_position(&book_id, &cfi, fraction, chapter_label.as_deref())?)
 }
 
 #[tauri::command]
@@ -1033,7 +1183,9 @@ pub fn setting_get(state: State<AppState>, key: String) -> CmdResult<Option<Stri
 
 #[tauri::command]
 pub fn setting_set(state: State<AppState>, key: String, value: String) -> CmdResult<()> {
-    Ok(state.store.lock().unwrap().set_setting(&key, &value)?)
+    let mut store = state.store.lock().unwrap();
+    state.ensure_not_restoring()?;
+    Ok(store.set_setting(&key, &value)?)
 }
 
 /// Files opened before the store existed, and results the UI has not collected yet.
@@ -1629,6 +1781,8 @@ mod book_scheme_tests {
             store: Mutex::new(store),
             library: lib,
             open_book: Mutex::new(Some(("book-1".into(), archive))),
+            restoring: std::sync::atomic::AtomicBool::new(false),
+            backup_op: Mutex::new(()),
         };
         (tmp, state)
     }

@@ -74,6 +74,11 @@ impl DictState {
         }
     }
 
+    /// D2, item 132: close cached dictionary handles before swapping the library directory.
+    pub fn clear_opened(&self) {
+        self.opened.lock().unwrap().clear();
+    }
+
     /// Delete every generation that is not `active` and that no open peek uses; at
     /// launch (`staging`), interrupted imports too.
     pub fn collect(&self, active: &[String], staging: bool) {
