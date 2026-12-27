@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod commands;
 pub mod crashlog;
 pub mod dictionaries;
@@ -127,6 +128,8 @@ pub fn run() {
                 commands::book_info,
                 commands::library_folder,
                 commands::library_folder_show,
+                commands::library_backup_create,
+                commands::library_backup_restore,
                 commands::export_write,
                 commands::startup_mark,
                 commands::export_save_file,

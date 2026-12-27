@@ -372,6 +372,9 @@ pub const MIGRATIONS: &[&str] = &[
     "#,
 ];
 
+/// Latest schema version matching `PRAGMA user_version`.
+pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -515,7 +518,7 @@ impl Store {
 
     fn migrate(&mut self) -> Result<()> {
         let current = self.schema_version()?;
-        let latest = MIGRATIONS.len() as i64;
+        let latest = i64::from(SCHEMA_VERSION);
         if current > latest {
             return Err(StoreError::TooNew(current, latest));
         }
@@ -525,6 +528,27 @@ impl Store {
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
         }
+        Ok(())
+    }
+
+    /// D2, item 132: fold WAL frames into the main DB file before moving the library away.
+    pub fn checkpoint_truncate(&self) -> Result<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
+    /// D2, item 132: close the live DB file handle before swapping the library directory.
+    /// Replaces `self.conn` with an empty in-memory connection so no stale handle writes
+    /// to either the old `.before-restore` folder or the newly restored DB before restart.
+    pub fn detach_for_restore(&mut self) -> Result<()> {
+        let _old = std::mem::replace(&mut self.conn, Connection::open_in_memory()?);
+        Ok(())
+    }
+
+    /// D2, item 132: reopen the library DB after a failed restore swap rolled back.
+    pub fn reopen_at(&mut self, path: &Path) -> Result<()> {
+        *self = Self::open(path)?;
         Ok(())
     }
 

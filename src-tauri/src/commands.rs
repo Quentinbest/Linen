@@ -797,6 +797,92 @@ pub fn library_folder_show(state: State<AppState>) -> CmdResult<()> {
         })
 }
 
+/// D2, item 132: create a verified library backup in `dest_dir` without holding
+/// `store.lock()` during directory cloning.
+#[tauri::command]
+pub async fn library_backup_create<R: Runtime>(
+    app: AppHandle<R>,
+    dest_dir: String,
+) -> Result<crate::backup::BackupResult, String> {
+    let dest = PathBuf::from(dest_dir);
+    if !dest.is_absolute() {
+        return Err("backup destination must be an absolute path".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let root = state
+            .library
+            .books_dir
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "library folder has no parent directory".to_owned())?;
+        crate::backup::create_backup_into_dir(&root, &dest, "manual", |db_path| {
+            let store = state
+                .store
+                .lock()
+                .map_err(|_| crate::backup::BackupError::LockPoisoned)?;
+            crate::backup::snapshot_database(store.conn(), db_path)
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// D2, item 132: verify and stage `backup_dir`, close open book and DB handles,
+/// swap the restored library into place (moving the old library to `.before-restore-*`),
+/// and restart Linen directly so no stale window overwrites the restored database.
+#[tauri::command]
+pub async fn library_backup_restore<R: Runtime>(
+    app: AppHandle<R>,
+    backup_dir: String,
+) -> Result<crate::backup::RestoreResult, String> {
+    let source = PathBuf::from(backup_dir);
+    if !source.is_absolute() {
+        return Err("backup folder must be an absolute path".into());
+    }
+    let restart_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let root = state
+            .library
+            .books_dir
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "library folder has no parent directory".to_owned())?;
+        let staged = crate::backup::stage_restore(&source, &root, crate::store::SCHEMA_VERSION)
+            .map_err(|e| e.to_string())?;
+        // Lock ordering: `open_book` before `store`, matching `with_open_book` and `book_damage`.
+        let mut open = state
+            .open_book
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| crate::backup::BackupError::LockPoisoned.to_string())?;
+        *open = None;
+        let _ = store.checkpoint_truncate();
+        store.detach_for_restore().map_err(|e| e.to_string())?;
+        match crate::backup::swap_staged_restore(&root, staged) {
+            Ok(result) => Ok(result),
+            Err(err) => {
+                let _ = store.reopen_at(&root.join(crate::backup::DB_FILE));
+                Err(err.to_string())
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Delay slightly so the IPC reply reaches Settings before restarting.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        restart_app.request_restart();
+    });
+    Ok(result)
+}
+
 /// D2 export: write one file into a folder the reader chose in the save dialog.
 /// The name is a plain file name (no folders); an existing file is not overwritten.
 #[tauri::command]

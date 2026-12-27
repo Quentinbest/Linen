@@ -97,6 +97,20 @@ export const en = {
     folderHelp:
       'Your books, covers, highlights and notes are all in this folder. Back it up to keep them; Time Machine does.',
     showFolder: 'Show in Finder',
+    // D2, item 132 (approved 2026-12-26)
+    backup: 'Backup',
+    backupCreate: 'Back up library…',
+    backupRestore: 'Restore from backup…',
+    backupHelp: 'Keychain API keys are not included in library backups.',
+    backupCreated: (path: string) => `Backup saved to ${path}`,
+    backupFailed: (reason: string) => `Backup failed · ${reason}`,
+    restoreConfirmTitle: 'Restore library from backup?',
+    restoreConfirmBody:
+      'Your current library will be moved to a .before-restore folder next to it, and Linen will restart to open the restored library.',
+    restoreConfirm: 'Restore and Restart',
+    restoreCancel: 'Cancel',
+    restoreDone: (path: string) => `Restored. Your previous library is at ${path}. Restarting…`,
+    restoreFailed: (reason: string) => `Restore failed · ${reason}`,
     exportAll: 'Export all highlights and notes…',
     exportHelp: 'One W3C Web Annotation file per book, which other apps can read.',
     exported: (n: number) => plural(n, { one: `Exported ${n} book`, other: `Exported ${n} books` }),

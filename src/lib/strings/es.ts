@@ -92,6 +92,20 @@ export const es: Messages = {
     folderHelp:
       'Tus libros, portadas, resaltados y notas están en esta carpeta. Haz una copia de seguridad para conservarlos; Time Machine la hace.',
     showFolder: 'Mostrar en el Finder',
+    backup: 'Copia de seguridad',
+    backupCreate: 'Hacer copia de seguridad…',
+    backupRestore: 'Restaurar desde una copia…',
+    backupHelp: 'Las claves de API del llavero no se incluyen en las copias de la biblioteca.',
+    backupCreated: (path: string) => `Copia guardada en ${path}`,
+    backupFailed: (reason: string) => `La copia falló · ${reason}`,
+    restoreConfirmTitle: '¿Restaurar la biblioteca desde una copia?',
+    restoreConfirmBody:
+      'Tu biblioteca actual se moverá a una carpeta .before-restore junto a ella y Linen se reiniciará para abrir la biblioteca restaurada.',
+    restoreConfirm: 'Restaurar y reiniciar',
+    restoreCancel: 'Cancelar',
+    restoreDone: (path: string) =>
+      `Restaurada. Tu biblioteca anterior está en ${path}. Reiniciando…`,
+    restoreFailed: (reason: string) => `La restauración falló · ${reason}`,
     exportAll: 'Exportar todos los resaltados y notas…',
     exportHelp: 'Un archivo W3C Web Annotation por libro, que otras apps pueden leer.',
     exported: (n: number) =>
