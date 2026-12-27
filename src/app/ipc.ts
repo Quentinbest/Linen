@@ -140,6 +140,8 @@ export const ipc = {
   crashLogShow: () => invoke<void>('crash_log_show'),
   appRestart: () => invoke<void>('app_restart'),
   openReleasePage: (version: string) => invoke<void>('open_release_page', { version }),
+  /** D6, item 131: run one on-demand update check regardless of `autoCheckUpdates`. */
+  updaterCheckNow: () => invoke<UpdateCheckStatus>('updater_check_now'),
   positionGet: (bookId: string) => invoke<[string, number] | null>('position_get', { bookId }),
   settingGet: (key: string) => invoke<string | null>('setting_get', { key }),
   settingSet: (key: string, value: string) => invoke<void>('setting_set', { key, value }),
@@ -214,6 +216,13 @@ export interface RestoreResult {
   before_restore_path: string
   manifest: BackupManifest
 }
+
+/** D6, item 131: result returned by `updater_check_now`. */
+export type UpdateCheckStatus =
+  | { status: 'up-to-date' }
+  | { status: 'available'; version: string }
+  | { status: 'installed'; version: string }
+  | { status: 'unavailable'; message?: string }
 
 /** DX3: why a dictionary could not be added. */
 export type DictError =

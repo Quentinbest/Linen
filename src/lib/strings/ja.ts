@@ -73,6 +73,16 @@ export const ja: Messages = {
     languageSystem: (name: string) => `システム（${name}）`,
     languageRestart: '新しい言語は Linen の再起動後に使われます。',
     restartNow: '今すぐ再起動',
+    autoCheckUpdates: 'アップデートを自動的に確認',
+    autoCheckUpdatesHelp: '署名されたアップデートを GitHub Releases で 1 日に 1 回確認します。',
+    checkForUpdates: '今すぐ確認',
+    checkingForUpdates: 'アップデートを確認中…',
+    updateUpToDate: 'Linen は最新です。',
+    updateAvailable: (version: string) => `Linen ${version} が利用可能です。`,
+    updateInstalled: (version: string) =>
+      `Linen ${version} の準備ができました。再起動して適用します。`,
+    updateCheckUnavailable: 'このビルドではアップデートの確認は利用できません。',
+    updateCheckFailed: (reason: string) => `アップデートを確認できませんでした · ${reason}`,
     textSize: '文字サイズ',
     lineSpacing: '行間',
     font: 'フォント',
@@ -121,7 +131,14 @@ export const ja: Messages = {
     aboutLine: '静かな EPUB リーダー。ブックはこのデバイスに保存されます。',
     fonts: 'Literata と OpenDyslexic は SIL Open Font License のもとで提供されています。',
     privacy:
-      'Linen はどこにも何も送信しません。問題が起きた場合、詳細はこの Mac のクラッシュログに書き込まれます。必要に応じてメールに添付できます。',
+      'Linen はテレメトリや分析データを送信しません。ネットワークに接続するのは次の 3 つの場合だけです：',
+    privacyUpdates:
+      'GitHub Releases に対する毎日の自動アップデート確認（「設定 › 一般」でオフにできます）。',
+    privacyCatalog:
+      '機能拡張を閲覧するときに、オプトインで読み込む GitHub Pages 上の機能拡張カタログ。',
+    privacyExtensions: 'インストール済みの機能拡張に対して明示的に許可したホスト。',
+    privacyCrashLog:
+      '問題が起きた場合、詳細はこの Mac のクラッシュログに書き込まれます。必要に応じてメールに添付できます。',
     showCrashLog: 'クラッシュログを表示',
   },
   extensions: {

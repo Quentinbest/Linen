@@ -8,9 +8,9 @@
   import { open } from '@tauri-apps/plugin-dialog'
   import Modal from '../components/Modal.svelte'
   import Switch from '../components/Switch.svelte'
-  import { AVAILABLE, LANGUAGE_NAMES, locale, t, type Locale } from '../lib/strings'
+  import { AVAILABLE, LANGUAGE_NAMES, languageLabel, locale, t, type Locale } from '../lib/strings'
   import { LANGUAGE_SETTING, SYSTEM, negotiate } from '../lib/strings/negotiate'
-  import { ipc, isCommandError } from '../app/ipc'
+  import { ipc, isCommandError, type UpdateCheckStatus } from '../app/ipc'
   import { applyTheme, type ThemeChoice } from '../app/theme'
   import { changeSetting as change, onSettingChanged } from '../app/settingsSync'
   import { TEXT_SIZES, DEFAULT_TEXT_SIZE } from '../reader/textSizes'
@@ -60,6 +60,10 @@
   let crossfade = $state(false)
   let announcements = $state(true)
   let singleKeys = $state(true)
+  /** D6, G2, item 131: automatic update check opt-out and manual Check now state. */
+  let autoCheckUpdates = $state(true)
+  let updateChecking = $state(false)
+  let updateStatus = $state<UpdateCheckStatus | null>(null)
   let folder = $state('')
   let version = $state('')
   /** D1: a crash log on this Mac, if anything has been written to it. */
@@ -118,6 +122,10 @@
     const v = singleKeys
     if (loaded) void changeSetting('singleKeyShortcuts', v ? 'on' : 'off')
   })
+  $effect(() => {
+    const v = autoCheckUpdates
+    if (loaded) void changeSetting('autoCheckUpdates', v ? 'on' : 'off')
+  })
 
   async function setTheme(v: ThemeChoice) {
     theme = v
@@ -175,6 +183,18 @@
     }
   }
 
+  async function checkForUpdates() {
+    updateChecking = true
+    updateStatus = null
+    try {
+      updateStatus = await ipc.updaterCheckNow()
+    } catch (e) {
+      updateStatus = { status: 'unavailable', message: errorMessage(e) }
+    } finally {
+      updateChecking = false
+    }
+  }
+
   function onkeydown(e: KeyboardEvent, i: number) {
     const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!d) return
@@ -203,6 +223,8 @@
       crossfade = (await get('pageTurnCrossfade')) === 'on'
       announcements = (await get('pageTurnAnnouncements')) !== 'off'
       singleKeys = (await get('singleKeyShortcuts')) !== 'off'
+      const rawAutoCheck = await get('autoCheckUpdates')
+      autoCheckUpdates = rawAutoCheck !== 'off' && rawAutoCheck !== 'false'
       folder = await ipc.libraryFolder().catch(() => '')
       version = await getVersion().catch(() => '')
       crashLog = await ipc.crashLogExists().catch(() => false)
@@ -269,7 +291,7 @@
             }}
           >
             <option value={SYSTEM}>{t.prefs.languageSystem(LANGUAGE_NAMES[systemLocale])}</option>
-            {#each AVAILABLE as l (l)}<option value={l} lang={l}>{LANGUAGE_NAMES[l]}</option>{/each}
+            {#each AVAILABLE as l (l)}<option value={l} lang={l}>{languageLabel(l)}</option>{/each}
           </select>
           {#if languagePending}
             <p class="help" role="status">{t.prefs.languageRestart}</p>
@@ -281,6 +303,50 @@
           {/if}
         </div>
       {/if}
+      <div class="field">
+        <Switch
+          label={t.prefs.autoCheckUpdates}
+          description={t.prefs.autoCheckUpdatesHelp}
+          bind:checked={autoCheckUpdates}
+        />
+        <div class="actions">
+          <button
+            type="button"
+            class="btn"
+            disabled={updateChecking}
+            onclick={() => void checkForUpdates()}>{t.prefs.checkForUpdates}</button
+          >
+        </div>
+        {#if updateChecking}
+          <p class="help" role="status">{t.prefs.checkingForUpdates}</p>
+        {:else if updateStatus?.status === 'up-to-date'}
+          <p class="status" role="status">{t.prefs.updateUpToDate}</p>
+        {:else if updateStatus?.status === 'available'}
+          {@const availableVersion = updateStatus.version}
+          <p class="status" role="status">{t.prefs.updateAvailable(availableVersion)}</p>
+          <div>
+            <button
+              type="button"
+              class="btn"
+              onclick={() => void ipc.openReleasePage(availableVersion).catch(() => {})}
+              >{t.update.download}</button
+            >
+          </div>
+        {:else if updateStatus?.status === 'installed'}
+          <p class="status" role="status">{t.prefs.updateInstalled(updateStatus.version)}</p>
+          <div>
+            <button type="button" class="btn" onclick={() => void ipc.appRestart()}
+              >{t.update.restart}</button
+            >
+          </div>
+        {:else if updateStatus?.status === 'unavailable'}
+          <p class="help" role="status">
+            {updateStatus.message
+              ? t.prefs.updateCheckFailed(updateStatus.message)
+              : t.prefs.updateCheckUnavailable}
+          </p>
+        {/if}
+      </div>
     {:else if section === 'reading'}
       <div class="field">
         <label for="prefs-size">{t.prefs.textSize}</label>
@@ -401,7 +467,15 @@
       {#if version}<p class="help">{t.prefs.version(version)}</p>{/if}
       <p>{t.prefs.aboutLine}</p>
       <p class="help">{t.prefs.fonts}</p>
-      <p class="help">{t.prefs.privacy}</p>
+      <div class="privacy">
+        <p class="help">{t.prefs.privacy}</p>
+        <ul class="help privacy-list">
+          <li>{t.prefs.privacyUpdates}</li>
+          <li>{t.prefs.privacyCatalog}</li>
+          <li>{t.prefs.privacyExtensions}</li>
+        </ul>
+        <p class="help">{t.prefs.privacyCrashLog}</p>
+      </div>
       {#if crashLog}
         <div>
           <button type="button" class="btn" onclick={() => void ipc.crashLogShow().catch(() => {})}
@@ -608,6 +682,18 @@
   .help,
   p {
     margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .privacy {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .privacy-list {
+    list-style: disc;
+    padding-left: 18px;
+    gap: 4px;
     font-size: 13px;
     line-height: 1.5;
   }

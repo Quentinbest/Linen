@@ -16,8 +16,12 @@ import ts from 'typescript'
 
 /** @returns {Entry[]} */
 export function readCatalogue(path) {
-  const source = readFileSync(path, 'utf8')
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+  return readCatalogueSource(readFileSync(path, 'utf8'), path)
+}
+
+/** @returns {Entry[]} */
+export function readCatalogueSource(source, name = 'catalogue.ts') {
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true)
   let root
   file.forEachChild((node) => {
     if (!ts.isVariableStatement(node)) return
@@ -27,7 +31,7 @@ export function readCatalogue(path) {
       if (init && ts.isObjectLiteralExpression(init) && !root) root = init
     }
   })
-  if (!root) throw new Error(`${path}: no catalogue object`)
+  if (!root) throw new Error(`${name}: no catalogue object`)
 
   const comments = (node) =>
     (ts.getLeadingCommentRanges(source, node.getFullStart()) ?? []).map((r) => ({

@@ -78,6 +78,16 @@ export const en = {
     languageSystem: (name: string) => `System (${name})`,
     languageRestart: 'Linen uses the new language after it restarts.',
     restartNow: 'Restart Now',
+    // D6, G2, item 131 (approved 2026-12-26)
+    autoCheckUpdates: 'Check for updates automatically',
+    autoCheckUpdatesHelp: 'Checks GitHub Releases once a day for signed updates.',
+    checkForUpdates: 'Check now',
+    checkingForUpdates: 'Checking for updates…',
+    updateUpToDate: 'Linen is up to date.',
+    updateAvailable: (version: string) => `Linen ${version} is available.`,
+    updateInstalled: (version: string) => `Linen ${version} is ready. Restart to use it.`,
+    updateCheckUnavailable: 'Update checks are unavailable in this build.',
+    updateCheckFailed: (reason: string) => `Couldn’t check for updates · ${reason}`,
     textSize: 'Text size',
     lineSpacing: 'Line spacing',
     // 1.1 (approved 2026-10-01)
@@ -127,9 +137,15 @@ export const en = {
     version: (v: string) => `Version ${v}`,
     aboutLine: 'A quiet EPUB reader. Your books stay on this device.',
     fonts: 'Literata and OpenDyslexic are licensed under the SIL Open Font License.',
-    // D1 (approved 2026-09-26)
+    // D1 (approved 2026-09-26), item 131 (amends D6, G2; approved 2026-12-26)
     privacy:
-      'Linen sends nothing anywhere. If something goes wrong, the details are written to a crash log on this Mac, which you can attach to an email if you choose.',
+      'Linen makes no telemetry or analytics requests. It connects to the network only in three cases:',
+    privacyUpdates:
+      'Daily automatic update checks against GitHub Releases (can be turned off in Settings › General).',
+    privacyCatalog: 'The opt-in extension catalog on GitHub Pages when you browse extensions.',
+    privacyExtensions: 'Hosts you explicitly approve for an installed extension.',
+    privacyCrashLog:
+      'If something goes wrong, the details are written to a crash log on this Mac, which you can attach to an email if you choose.',
     showCrashLog: 'Show crash log',
   },
   // Extensions (Phase 7; Screens 11, 12; G1, G7 PROVISIONAL)

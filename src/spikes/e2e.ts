@@ -7,7 +7,7 @@ import { emit } from '@tauri-apps/api/event'
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window'
 import { mount } from 'svelte'
 import type { TestHooks } from '../app/testHooks'
-import { LANGUAGE_NAMES, missingKeys, setLocale, SHIPPED, t } from '../lib/strings'
+import { languageLabel, missingKeys, setLocale, SHIPPED, t } from '../lib/strings'
 import { log, sleep, type Criterion, type SpikeResult } from './common'
 import { applyRunLocale, englishLeft, overflowing } from './i18n'
 import { step } from './interactive'
@@ -3480,7 +3480,7 @@ export async function spikeE2E(): Promise<SpikeResult> {
         const named = Array.from(select.options)
           .slice(1)
           .map((o) => o.textContent?.trim())
-        if (named.join() !== SHIPPED.map((l) => LANGUAGE_NAMES[l]).join())
+        if (named.join() !== SHIPPED.map((l) => languageLabel(l)).join())
           problems.push(`names ${named.join(', ')}`)
         if (notice()) problems.push('a restart notice before any change')
         await choose('ja')

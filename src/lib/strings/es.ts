@@ -74,6 +74,17 @@ export const es: Messages = {
     languageSystem: (name: string) => `Sistema (${name})`,
     languageRestart: 'Linen usará el nuevo idioma después de reiniciarse.',
     restartNow: 'Reiniciar ahora',
+    autoCheckUpdates: 'Buscar actualizaciones automáticamente',
+    autoCheckUpdatesHelp:
+      'Consulta GitHub Releases una vez al día en busca de actualizaciones firmadas.',
+    checkForUpdates: 'Buscar ahora',
+    checkingForUpdates: 'Buscando actualizaciones…',
+    updateUpToDate: 'Linen está actualizado.',
+    updateAvailable: (version: string) => `Linen ${version} está disponible.`,
+    updateInstalled: (version: string) => `Linen ${version} está listo. Reinicia para usarlo.`,
+    updateCheckUnavailable:
+      'La búsqueda de actualizaciones no está disponible en esta compilación.',
+    updateCheckFailed: (reason: string) => `No se pudieron buscar actualizaciones · ${reason}`,
     textSize: 'Tamaño del texto',
     lineSpacing: 'Interlineado',
     font: 'Tipo de letra',
@@ -123,8 +134,14 @@ export const es: Messages = {
     version: (v: string) => `Versión ${v}`,
     aboutLine: 'Un lector de EPUB tranquilo. Tus libros se quedan en este dispositivo.',
     fonts: 'Literata y OpenDyslexic se distribuyen con la licencia SIL Open Font License.',
-    privacy:
-      'Linen no envía nada a ningún sitio. Si algo sale mal, los detalles se escriben en un registro de fallos en esta Mac, que puedes adjuntar a un correo si quieres.',
+    privacy: 'Linen no envía telemetría ni análisis. Solo se conecta a la red en tres casos:',
+    privacyUpdates:
+      'Comprobaciones automáticas diarias de actualizaciones en GitHub Releases (se pueden desactivar en Ajustes › General).',
+    privacyCatalog:
+      'El catálogo opcional de extensiones en GitHub Pages cuando exploras extensiones.',
+    privacyExtensions: 'Los hosts que apruebas explícitamente para una extensión instalada.',
+    privacyCrashLog:
+      'Si algo sale mal, los detalles se escriben en un registro de fallos en esta Mac, que puedes adjuntar a un correo si quieres.',
     showCrashLog: 'Mostrar el registro de fallos',
   },
   extensions: {
