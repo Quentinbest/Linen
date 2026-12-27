@@ -1,3 +1,21 @@
+<script module lang="ts">
+  const EXT_ORIGIN_PREFIX = 'linen-ext://'
+
+  export function extensionOrigin(id: string): string {
+    return `${EXT_ORIGIN_PREFIX}${id}`
+  }
+
+  export function isExpectedExtensionOrigin(eventOrigin: string, expectedOrigin: string): boolean {
+    if (
+      !expectedOrigin.startsWith(EXT_ORIGIN_PREFIX) ||
+      expectedOrigin.length <= EXT_ORIGIN_PREFIX.length
+    ) {
+      return false
+    }
+    return eventOrigin === expectedOrigin
+  }
+</script>
+
 <script lang="ts">
   // Reading Lens LK8 (Canvas 12): an extension's options page, in a Linen dialog in
   // Settings. The page runs in a frame on the extension's own origin with the style
@@ -43,6 +61,7 @@
     })
 
   const id = $derived(x.manifest.id)
+  const expectedOrigin = $derived(extensionOrigin(id))
   const page = $derived(x.manifest.contributes.options?.page ?? '')
 
   function sendTheme() {
@@ -76,7 +95,11 @@
 
   function onmessage(e: MessageEvent) {
     // Only this extension's own frame.
-    if (!frame || e.source !== frame.contentWindow || !e.origin.startsWith(`linen-ext://${id}`))
+    if (
+      !frame ||
+      e.source !== frame.contentWindow ||
+      !isExpectedExtensionOrigin(e.origin, expectedOrigin)
+    )
       return
     const m = e.data as { linenCall?: number; method?: string; params?: Record<string, unknown> }
     if (typeof m?.linenCall !== 'number') return

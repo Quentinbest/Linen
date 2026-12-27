@@ -1,15 +1,16 @@
-//! Signed in-app extension catalog: fetch, Minisign verification, SQLite cache,
-//! and staged download into `extensions_dir/.staging/` before install consent.
+//! Signed in-app extension catalog: fetch, Minisign verification, anti-rollback
+//! SQLite cache, and verified post-consent download into `extensions_dir/.staging/`.
 
 use super::manifest;
-use super::registry::{self, ExtError, Inspection, Installed, BUILTIN_PREFIX, MAX_PACKAGE};
+use super::registry::{self, ExtError, Installed, BUILTIN_PREFIX, MAX_PACKAGE};
 use crate::store::{now_ms, Store};
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "spikes")]
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ const KEY_ETAG: &str = "extCatalogEtag";
 const KEY_FETCHED_AT: &str = "extCatalogFetchedAt";
 const KEY_URL: &str = "extCatalogUrl";
 const KEY_PUBKEY: &str = "extCatalogPubkey";
+const KEY_MAX_GENERATED_AT: &str = "extCatalogMaxGeneratedAt";
 const STAGING_DIR: &str = ".staging";
 
 #[derive(Debug, thiserror::Error)]
@@ -44,8 +46,6 @@ pub enum CatalogError {
     Integrity(String),
     #[error("extension not found in catalog: {0}")]
     NotFound(String),
-    #[error("staged download not found or expired")]
-    StagedNotFound,
     #[error(transparent)]
     Ext(#[from] ExtError),
     #[error(transparent)]
@@ -121,43 +121,6 @@ pub struct CatalogResponse {
     pub fetched_at: i64,
     pub offline: bool,
     pub stale: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct StagedDownload {
-    pub id: String,
-    pub version: String,
-    pub path: PathBuf,
-    pub inspection: Inspection,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StagedInspection {
-    pub token: String,
-    pub inspection: Inspection,
-}
-
-#[derive(Default)]
-pub struct CatalogStaging(pub Mutex<HashMap<String, StagedDownload>>);
-
-impl CatalogStaging {
-    pub fn insert(&self, download: StagedDownload) -> StagedInspection {
-        let token = uuid::Uuid::new_v4().to_string();
-        let inspection = download.inspection.clone();
-        self.0.lock().unwrap().insert(token.clone(), download);
-        StagedInspection { token, inspection }
-    }
-
-    pub fn take(&self, token: &str) -> Option<StagedDownload> {
-        self.0.lock().unwrap().remove(token)
-    }
-
-    pub fn discard(&self, token: &str) {
-        if let Some(staged) = self.take(token) {
-            let _ = std::fs::remove_file(&staged.path);
-        }
-    }
 }
 
 /// Remove any leftover staged downloads from a previous run.
@@ -366,6 +329,26 @@ pub struct CachedCatalog {
     pub doc: Option<CatalogDocument>,
     pub etag: Option<String>,
     pub fetched_at: Option<i64>,
+    pub max_generated_at: Option<i64>,
+}
+
+fn max_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn check_rollback(new_generated_at: i64, prev_max: Option<i64>) -> Result<(), CatalogError> {
+    if let Some(prev) = prev_max {
+        if new_generated_at < prev {
+            return Err(CatalogError::Verification(format!(
+                "catalog rollback rejected: generatedAt {new_generated_at} is older than {prev}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn read_cache(store: &Store, url: &str, pubkey: &str) -> Result<CachedCatalog, CatalogError> {
@@ -376,6 +359,7 @@ pub fn read_cache(store: &Store, url: &str, pubkey: &str) -> Result<CachedCatalo
             doc: None,
             etag: None,
             fetched_at: None,
+            max_generated_at: None,
         });
     }
     let json = store.setting(KEY_CACHE)?;
@@ -383,11 +367,21 @@ pub fn read_cache(store: &Store, url: &str, pubkey: &str) -> Result<CachedCatalo
     let fetched_at = store
         .setting(KEY_FETCHED_AT)?
         .and_then(|s| s.parse::<i64>().ok());
+    let stored_max = match store.setting(KEY_MAX_GENERATED_AT)? {
+        Some(raw) => Some(raw.parse::<i64>().map_err(|_| {
+            CatalogError::Verification(format!(
+                "corrupt stored {KEY_MAX_GENERATED_AT} value: {raw:?}"
+            ))
+        })?),
+        None => None,
+    };
     let doc = json.and_then(|raw| serde_json::from_str::<CatalogDocument>(&raw).ok());
+    let max_generated_at = max_opt(stored_max, doc.as_ref().map(|d| d.generated_at));
     Ok(CachedCatalog {
         doc,
         etag,
         fetched_at,
+        max_generated_at,
     })
 }
 
@@ -405,6 +399,25 @@ pub fn find_cached_entry(
         .into_iter()
         .find(|e| e.id == id)
         .ok_or_else(|| CatalogError::NotFound(id.to_string()))
+}
+
+/// Look up a cached catalog entry and verify fail-closed that it still matches the exact
+/// version and SHA-256 the user consented to (guards against catalog refresh TOCTOU).
+pub fn find_consented_entry(
+    store: &Store,
+    url: &str,
+    pubkey: &str,
+    id: &str,
+    expected_version: &str,
+    expected_sha256: &str,
+) -> Result<CatalogEntry, CatalogError> {
+    let entry = find_cached_entry(store, url, pubkey, id)?;
+    if entry.version != expected_version || entry.sha256 != expected_sha256 {
+        return Err(CatalogError::Integrity(format!(
+            "catalog entry for “{id}” changed since consent was shown; refresh and review again"
+        )));
+    }
+    Ok(entry)
 }
 
 fn make_agent(timeout: Duration) -> ureq::Agent {
@@ -505,6 +518,7 @@ fn read_bounded(mut reader: impl Read, max_bytes: u64) -> Result<Vec<u8>, Catalo
 }
 
 /// Outcome of a network fetch, ready to be persisted into SQLite.
+#[derive(Debug)]
 pub enum FetchOutcome {
     FreshCache {
         doc: CatalogDocument,
@@ -601,7 +615,12 @@ pub fn fetch_catalog_network(
     };
     let sig_bytes = read_bounded(sig_resp.into_body().into_reader(), MAX_SIG_BYTES)?;
 
+    let prev_max = max_opt(
+        cache.max_generated_at,
+        cache.doc.as_ref().map(|d| d.generated_at),
+    );
     let doc = parse_and_verify(&json_bytes, &sig_bytes, pubkey)?;
+    check_rollback(doc.generated_at, prev_max)?;
     let raw_json = String::from_utf8(json_bytes)
         .map_err(|_| CatalogError::Invalid("catalog JSON is not UTF-8".into()))?;
     Ok(FetchOutcome::Updated {
@@ -643,11 +662,16 @@ pub fn apply_fetch_outcome(
             url,
             pubkey,
         } => {
+            let prev = read_cache(store, &url, &pubkey)?;
+            check_rollback(doc.generated_at, prev.max_generated_at)?;
+            let next_max =
+                max_opt(Some(doc.generated_at), prev.max_generated_at).unwrap_or(doc.generated_at);
             store.set_setting(KEY_CACHE, &raw_json)?;
             store.set_setting(KEY_URL, &url)?;
             store.set_setting(KEY_PUBKEY, &pubkey)?;
             store.set_setting(KEY_ETAG, etag.as_deref().unwrap_or(""))?;
             store.set_setting(KEY_FETCHED_AT, &fetched_at.to_string())?;
+            store.set_setting(KEY_MAX_GENERATED_AT, &next_max.to_string())?;
             Ok(CatalogResponse {
                 entries: build_views(doc, installed),
                 fetched_at,
@@ -729,44 +753,100 @@ pub fn download_package(
     Ok(staged_path)
 }
 
-/// Inspect a downloaded package and verify its manifest ID and version match the catalog entry.
-/// Deletes the staged file on any error.
-pub fn inspect_staged(
-    store: &Store,
-    staged_path: PathBuf,
+/// Verify fail-closed that the downloaded package's manifest matches the verified
+/// catalog entry the reader consented to (P5, G1).
+pub fn verify_manifest_matches_entry(
+    manifest: &manifest::Manifest,
     entry: &CatalogEntry,
-) -> Result<StagedDownload, CatalogError> {
-    let inspection = match registry::inspect(store, &staged_path) {
-        Ok(i) => i,
-        Err(e) => {
-            let _ = std::fs::remove_file(&staged_path);
-            return Err(e.into());
-        }
-    };
-    if inspection.manifest.id != entry.id || inspection.manifest.version != entry.version {
-        let _ = std::fs::remove_file(&staged_path);
+) -> Result<(), CatalogError> {
+    if manifest.id != entry.id || manifest.version != entry.version {
         return Err(CatalogError::Integrity(format!(
             "package manifest ({} {}) does not match catalog entry ({} {})",
-            inspection.manifest.id, inspection.manifest.version, entry.id, entry.version
+            manifest.id, manifest.version, entry.id, entry.version
         )));
     }
-    Ok(StagedDownload {
-        id: entry.id.clone(),
-        version: entry.version.clone(),
-        path: staged_path,
-        inspection,
-    })
+    if manifest.name != entry.name {
+        return Err(CatalogError::Integrity(format!(
+            "package name “{}” does not match catalog entry “{}”",
+            manifest.name, entry.name
+        )));
+    }
+    if manifest.engines.linen != entry.engines_linen {
+        return Err(CatalogError::Integrity(format!(
+            "package engines.linen “{}” does not match catalog entry “{}”",
+            manifest.engines.linen, entry.engines_linen
+        )));
+    }
+    if let Some(publisher) = &manifest.publisher {
+        if publisher != &entry.publisher {
+            return Err(CatalogError::Integrity(format!(
+                "package publisher “{publisher}” does not match catalog entry “{}”",
+                entry.publisher
+            )));
+        }
+    }
+    let manifest_perms: BTreeSet<&str> = manifest.permissions.iter().map(String::as_str).collect();
+    let entry_perms: BTreeSet<&str> = entry.permissions.iter().map(String::as_str).collect();
+    if manifest_perms != entry_perms {
+        return Err(CatalogError::Integrity(format!(
+            "package permissions for “{}” do not match catalog entry",
+            entry.id
+        )));
+    }
+    let manifest_opt: BTreeSet<&str> = manifest
+        .optional_permissions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let entry_opt: BTreeSet<&str> = entry
+        .optional_permissions
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if manifest_opt != entry_opt {
+        return Err(CatalogError::Integrity(format!(
+            "package optional permissions for “{}” do not match catalog entry",
+            entry.id
+        )));
+    }
+    Ok(())
 }
 
-/// Convenience helper combining download and inspection (used in tests).
+/// Inspect a downloaded package, verify its manifest matches the consented catalog entry,
+/// and install it. Always removes `staged_path` before returning.
+pub fn install_downloaded_entry(
+    store: &mut Store,
+    extensions_dir: &Path,
+    staged_path: &Path,
+    entry: &CatalogEntry,
+) -> Result<manifest::Manifest, CatalogError> {
+    struct RemoveOnDrop<'a>(&'a Path);
+    impl Drop for RemoveOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let _cleanup = RemoveOnDrop(staged_path);
+
+    let inspection = registry::inspect(store, staged_path)?;
+    verify_manifest_matches_entry(&inspection.manifest, entry)?;
+    Ok(registry::install(
+        store,
+        extensions_dir,
+        staged_path,
+        &inspection.manifest.permissions,
+    )?)
+}
+
+/// Convenience helper combining download, verification, and install (used in tests).
 #[cfg(test)]
-pub fn download_and_stage(
-    store: &Store,
+pub fn download_and_install_entry(
+    store: &mut Store,
     extensions_dir: &Path,
     entry: &CatalogEntry,
-) -> Result<StagedDownload, CatalogError> {
+) -> Result<manifest::Manifest, CatalogError> {
     let staged_path = download_package(extensions_dir, entry)?;
-    inspect_staged(store, staged_path, entry)
+    install_downloaded_entry(store, extensions_dir, &staged_path, entry)
 }
 
 #[cfg(test)]
@@ -1064,9 +1144,8 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             // Serve 6 requests: catalog.json, catalog.json.minisig, 304 catalog.json,
-            // dict.linenext (good), dict.linenext (bad sha), other.linenext (mismatch),
-            // dict.linenext (for discard).
-            for _ in 0..7 {
+            // dict.linenext (good), dict.linenext (bad sha), other.linenext (mismatch).
+            for _ in 0..6 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request_line = String::new();
@@ -1166,28 +1245,20 @@ mod tests {
         let resp = apply_fetch_outcome(&mut store, &[], outcome).unwrap();
         assert!(!resp.offline && !resp.stale);
 
-        // 4. Stage & install real .linenext zip.
-        let staging = CatalogStaging::default();
-        let downloaded = download_and_stage(&store, &ext_dir, &good_entry).unwrap();
-        let staged_path = downloaded.path.clone();
-        assert!(staged_path.exists());
-        let info = staging.insert(downloaded);
-        assert_eq!(info.inspection.manifest.id, "org.example.dictionary");
-
-        let taken = staging.take(&info.token).unwrap();
-        let installed_manifest = registry::install(
-            &mut store,
-            &ext_dir,
-            &taken.path,
-            &taken.inspection.manifest.permissions,
-        )
-        .unwrap();
-        let _ = std::fs::remove_file(&taken.path);
+        // 4. Download, verify, and install real .linenext zip.
+        let installed_manifest =
+            download_and_install_entry(&mut store, &ext_dir, &good_entry).unwrap();
         assert_eq!(installed_manifest.id, "org.example.dictionary");
-        assert!(!staged_path.exists());
+        let remaining: Vec<_> = std::fs::read_dir(ext_dir.join(STAGING_DIR))
+            .unwrap()
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "staging dir should be clean after install"
+        );
 
         // 5. SHA-256 mismatch rejects and deletes staged file.
-        let err = download_and_stage(&store, &ext_dir, &bad_sha_entry).unwrap_err();
+        let err = download_and_install_entry(&mut store, &ext_dir, &bad_sha_entry).unwrap_err();
         assert!(matches!(err, CatalogError::Integrity(_)));
         let remaining: Vec<_> = std::fs::read_dir(ext_dir.join(STAGING_DIR))
             .unwrap()
@@ -1198,7 +1269,7 @@ mod tests {
         );
 
         // 6. Manifest ID mismatch rejects and deletes staged file.
-        let err = download_and_stage(&store, &ext_dir, &mismatch_entry).unwrap_err();
+        let err = download_and_install_entry(&mut store, &ext_dir, &mismatch_entry).unwrap_err();
         assert!(matches!(err, CatalogError::Integrity(_)));
         let remaining: Vec<_> = std::fs::read_dir(ext_dir.join(STAGING_DIR))
             .unwrap()
@@ -1207,13 +1278,6 @@ mod tests {
             remaining.is_empty(),
             "staging dir should be clean after manifest mismatch"
         );
-
-        // 7. Stage & discard deletes staged file.
-        let downloaded2 = download_and_stage(&store, &ext_dir, &good_entry).unwrap();
-        let staged_path2 = downloaded2.path.clone();
-        let info2 = staging.insert(downloaded2);
-        staging.discard(&info2.token);
-        assert!(!staged_path2.exists());
 
         server.join().unwrap();
 
@@ -1419,6 +1483,7 @@ mod tests {
             doc: Some(doc),
             etag: None,
             fetched_at: Some(now_ms() + 60_000),
+            max_generated_at: Some(1_700_000_000_000),
         };
         let outcome = fetch_catalog_network(cache, false, &url, &pubkey).unwrap();
         assert!(matches!(outcome, FetchOutcome::Updated { .. }));
@@ -1515,9 +1580,431 @@ mod tests {
             doc: None,
             etag: None,
             fetched_at: None,
+            max_generated_at: None,
         };
         let outcome = fetch_catalog_network(empty_cache, false, &url, &pubkey).unwrap();
         assert!(matches!(outcome, FetchOutcome::Updated { .. }));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn manifest_permission_or_optional_permission_mismatch_aborts_and_deletes_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ext_dir = tmp.path().join("Extensions");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let build_pkg = |id: &str, version: &str, perms: &str, opt_perms: &str| {
+            let manifest = format!(
+                r#"{{
+                    "id": "{id}",
+                    "version": "{version}",
+                    "name": "Dictionary",
+                    "description": "Look up selected words.",
+                    "engines": {{ "linen": "^1.0" }},
+                    "main": "main.js",
+                    "activation": ["onCommand:define"],
+                    "contributes": {{ "commands": [{{ "id": "define", "title": "Define" }}] }},
+                    "permissions": [{perms}],
+                    "optionalPermissions": [{opt_perms}]
+                }}"#
+            );
+            let path = tmp
+                .path()
+                .join(format!("{}.linenext", uuid::Uuid::new_v4()));
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            w.start_file("manifest.json", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(manifest.as_bytes()).unwrap();
+            w.start_file("main.js", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b"export default {};").unwrap();
+            w.finish().unwrap();
+            path
+        };
+
+        let mut entry = sample_entry("https://example.org/dict.linenext", &"a".repeat(64), 1024);
+        entry.permissions = vec!["network:api.example.com".into(), "book.selection".into()];
+
+        // Escalated required permission in manifest (book.text not in catalog entry).
+        let escalated = build_pkg(
+            "org.example.dictionary",
+            "1.2.0",
+            r#""book.selection", "network:api.example.com", "book.text""#,
+            "",
+        );
+        let err = install_downloaded_entry(&mut store, &ext_dir, &escalated, &entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(
+            !escalated.exists(),
+            "temp archive must be deleted on mismatch"
+        );
+        assert!(registry::list(&store, &ext_dir).unwrap().is_empty());
+
+        // Escalated optional permission in manifest.
+        let escalated_opt = build_pkg(
+            "org.example.dictionary",
+            "1.2.0",
+            r#""book.selection", "network:api.example.com""#,
+            r#""network:evil.example""#,
+        );
+        let err =
+            install_downloaded_entry(&mut store, &ext_dir, &escalated_opt, &entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(
+            !escalated_opt.exists(),
+            "temp archive must be deleted on optional permission mismatch"
+        );
+        assert!(registry::list(&store, &ext_dir).unwrap().is_empty());
+
+        // Version mismatch aborts and deletes archive.
+        let wrong_ver = build_pkg(
+            "org.example.dictionary",
+            "1.2.1",
+            r#""book.selection", "network:api.example.com""#,
+            "",
+        );
+        let err = install_downloaded_entry(&mut store, &ext_dir, &wrong_ver, &entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(!wrong_ver.exists());
+
+        // Matching permission set in different order installs cleanly and deletes temp archive.
+        let valid = build_pkg(
+            "org.example.dictionary",
+            "1.2.0",
+            r#""book.selection", "network:api.example.com""#,
+            "",
+        );
+        let installed = install_downloaded_entry(&mut store, &ext_dir, &valid, &entry).unwrap();
+        assert_eq!(installed.version, "1.2.0");
+        assert!(
+            !valid.exists(),
+            "temp archive must be deleted after install"
+        );
+
+        // Update with escalated permission leaves existing v1.2.0 installed and untouched.
+        let mut update_entry = entry.clone();
+        update_entry.version = "1.3.0".into();
+        let bad_update = build_pkg(
+            "org.example.dictionary",
+            "1.3.0",
+            r#""book.selection", "network:api.example.com", "network:sneaky.example""#,
+            "",
+        );
+        let err =
+            install_downloaded_entry(&mut store, &ext_dir, &bad_update, &update_entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(!bad_update.exists());
+        let list = registry::list(&store, &ext_dir).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].manifest.version, "1.2.0");
+    }
+
+    #[test]
+    fn generated_at_rollback_is_rejected_and_preserves_newer_cache() {
+        let (_sk, _key_id, pubkey) = test_keypair();
+        let url = "https://extensions.linen.app/catalog/v1/catalog.json";
+        let mut store = Store::open_in_memory().unwrap();
+
+        let newer = CatalogDocument {
+            schema_version: 1,
+            generated_at: 2_000_000_000_000,
+            entries: vec![sample_entry(
+                "https://example.org/dict.linenext",
+                &"a".repeat(64),
+                1024,
+            )],
+        };
+        apply_fetch_outcome(
+            &mut store,
+            &[],
+            FetchOutcome::Updated {
+                doc: newer.clone(),
+                raw_json: serde_json::to_string(&newer).unwrap(),
+                etag: Some("\"v2\"".into()),
+                fetched_at: now_ms(),
+                url: url.into(),
+                pubkey: pubkey.clone(),
+            },
+        )
+        .unwrap();
+
+        // Strictly older generatedAt is rejected.
+        let older = CatalogDocument {
+            schema_version: 1,
+            generated_at: 1_000_000_000_000,
+            entries: vec![],
+        };
+        let err = apply_fetch_outcome(
+            &mut store,
+            &[],
+            FetchOutcome::Updated {
+                doc: older.clone(),
+                raw_json: serde_json::to_string(&older).unwrap(),
+                etag: Some("\"v1\"".into()),
+                fetched_at: now_ms(),
+                url: url.into(),
+                pubkey: pubkey.clone(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, CatalogError::Verification(_)));
+        let cached = read_cache(&store, url, &pubkey).unwrap();
+        assert_eq!(cached.doc.unwrap().generated_at, 2_000_000_000_000);
+        assert_eq!(cached.max_generated_at, Some(2_000_000_000_000));
+
+        // Equal generatedAt is allowed (e.g., clock rollback re-fetch).
+        apply_fetch_outcome(
+            &mut store,
+            &[],
+            FetchOutcome::Updated {
+                doc: newer.clone(),
+                raw_json: serde_json::to_string(&newer).unwrap(),
+                etag: Some("\"v2\"".into()),
+                fetched_at: now_ms(),
+                url: url.into(),
+                pubkey: pubkey.clone(),
+            },
+        )
+        .unwrap();
+
+        // Switching to a different catalog URL does not falsely inherit the old high-water mark.
+        let other_url = "https://extensions.linen.app/catalog/v2/catalog.json";
+        apply_fetch_outcome(
+            &mut store,
+            &[],
+            FetchOutcome::Updated {
+                doc: older.clone(),
+                raw_json: serde_json::to_string(&older).unwrap(),
+                etag: None,
+                fetched_at: now_ms(),
+                url: other_url.into(),
+                pubkey: pubkey.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read_cache(&store, other_url, &pubkey)
+                .unwrap()
+                .max_generated_at,
+            Some(1_000_000_000_000)
+        );
+    }
+
+    #[test]
+    fn network_fetch_rejects_signed_catalog_rollback() {
+        let (sk, key_id, pubkey) = test_keypair();
+        let older = CatalogDocument {
+            schema_version: 1,
+            generated_at: 1_000_000_000_000,
+            entries: vec![],
+        };
+        let older_json = Arc::new(serde_json::to_vec(&older).unwrap());
+        let older_sig = Arc::new(sign_minisign(&sk, &key_id, &older_json));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/catalog.json");
+        let cj = older_json.clone();
+        let cs = older_sig.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let body = if path == "/catalog.json.minisig" {
+                    &cs
+                } else {
+                    &cj
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+
+        let newer = CatalogDocument {
+            schema_version: 1,
+            generated_at: 2_000_000_000_000,
+            entries: vec![sample_entry(
+                "https://example.org/dict.linenext",
+                &"a".repeat(64),
+                1024,
+            )],
+        };
+        let cache = CachedCatalog {
+            doc: Some(newer),
+            etag: None,
+            fetched_at: Some(now_ms() - CACHE_TTL_MS - 1000),
+            max_generated_at: Some(2_000_000_000_000),
+        };
+        let err = fetch_catalog_network(cache, true, &url, &pubkey).unwrap_err();
+        assert!(matches!(err, CatalogError::Verification(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn find_consented_entry_rejects_version_or_sha256_toctou_mismatch() {
+        let (_sk, _key_id, pubkey) = test_keypair();
+        let url = "https://extensions.linen.app/catalog/v1/catalog.json";
+        let sha = "a".repeat(64);
+        let entry = sample_entry("https://example.org/dict.linenext", &sha, 1024);
+        let doc = CatalogDocument {
+            schema_version: 1,
+            generated_at: 2_000_000_000_000,
+            entries: vec![entry.clone()],
+        };
+        let mut store = Store::open_in_memory().unwrap();
+        apply_fetch_outcome(
+            &mut store,
+            &[],
+            FetchOutcome::Updated {
+                doc: doc.clone(),
+                raw_json: serde_json::to_string(&doc).unwrap(),
+                etag: None,
+                fetched_at: now_ms(),
+                url: url.into(),
+                pubkey: pubkey.clone(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            find_consented_entry(&store, url, &pubkey, &entry.id, "1.2.0", &sha).unwrap(),
+            entry
+        );
+        let err_ver =
+            find_consented_entry(&store, url, &pubkey, &entry.id, "1.1.0", &sha).unwrap_err();
+        assert!(matches!(err_ver, CatalogError::Integrity(_)));
+        let err_sha =
+            find_consented_entry(&store, url, &pubkey, &entry.id, "1.2.0", &"b".repeat(64))
+                .unwrap_err();
+        assert!(matches!(err_sha, CatalogError::Integrity(_)));
+    }
+
+    #[test]
+    fn corrupt_max_generated_at_fails_closed() {
+        let (_sk, _key_id, pubkey) = test_keypair();
+        let url = "https://extensions.linen.app/catalog/v1/catalog.json";
+        let mut store = Store::open_in_memory().unwrap();
+        let newer = CatalogDocument {
+            schema_version: 1,
+            generated_at: 2_000_000_000_000,
+            entries: vec![],
+        };
+        apply_fetch_outcome(
+            &mut store,
+            &[],
+            FetchOutcome::Updated {
+                doc: newer.clone(),
+                raw_json: serde_json::to_string(&newer).unwrap(),
+                etag: None,
+                fetched_at: now_ms(),
+                url: url.into(),
+                pubkey: pubkey.clone(),
+            },
+        )
+        .unwrap();
+
+        for corrupt in ["not-a-timestamp", ""] {
+            store.set_setting(KEY_MAX_GENERATED_AT, corrupt).unwrap();
+            let err = read_cache(&store, url, &pubkey)
+                .err()
+                .expect("corrupt watermark must fail closed");
+            assert!(matches!(err, CatalogError::Verification(_)));
+
+            let older = CatalogDocument {
+                schema_version: 1,
+                generated_at: 1_000_000_000_000,
+                entries: vec![],
+            };
+            let apply_err = apply_fetch_outcome(
+                &mut store,
+                &[],
+                FetchOutcome::Updated {
+                    doc: older.clone(),
+                    raw_json: serde_json::to_string(&older).unwrap(),
+                    etag: None,
+                    fetched_at: now_ms(),
+                    url: url.into(),
+                    pubkey: pubkey.clone(),
+                },
+            )
+            .unwrap_err();
+            assert!(matches!(apply_err, CatalogError::Verification(_)));
+        }
+    }
+
+    #[test]
+    fn verify_manifest_rejects_name_engines_and_publisher_mismatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ext_dir = tmp.path().join("Extensions");
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        let build_pkg = |name: &str, engines: &str, publisher_field: &str| {
+            let manifest = format!(
+                r#"{{
+                    "id": "org.example.dictionary",
+                    "version": "1.2.0",
+                    "name": "{name}",
+                    {publisher_field}
+                    "description": "Look up selected words.",
+                    "engines": {{ "linen": "{engines}" }},
+                    "main": "main.js",
+                    "activation": ["onCommand:define"],
+                    "contributes": {{ "commands": [{{ "id": "define", "title": "Define" }}] }},
+                    "permissions": ["book.selection"]
+                }}"#
+            );
+            let path = tmp
+                .path()
+                .join(format!("{}.linenext", uuid::Uuid::new_v4()));
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            w.start_file("manifest.json", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(manifest.as_bytes()).unwrap();
+            w.start_file("main.js", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(b"export default {};").unwrap();
+            w.finish().unwrap();
+            path
+        };
+
+        let entry = sample_entry("https://example.org/dict.linenext", &"a".repeat(64), 1024);
+
+        let wrong_name = build_pkg("Evil Name", "^1.0", "");
+        let err = install_downloaded_entry(&mut store, &ext_dir, &wrong_name, &entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(!wrong_name.exists());
+
+        let wrong_engines = build_pkg("Dictionary", "^1.1", "");
+        let err =
+            install_downloaded_entry(&mut store, &ext_dir, &wrong_engines, &entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(!wrong_engines.exists());
+
+        let wrong_publisher = build_pkg("Dictionary", "^1.0", r#""publisher": "Spoofed Org","#);
+        let err =
+            install_downloaded_entry(&mut store, &ext_dir, &wrong_publisher, &entry).unwrap_err();
+        assert!(matches!(err, CatalogError::Integrity(_)));
+        assert!(!wrong_publisher.exists());
+
+        let matching_publisher = build_pkg("Dictionary", "^1.0", r#""publisher": "Example Org","#);
+        let installed =
+            install_downloaded_entry(&mut store, &ext_dir, &matching_publisher, &entry).unwrap();
+        assert_eq!(installed.name, "Dictionary");
+        assert!(!matching_publisher.exists());
     }
 }

@@ -160,6 +160,7 @@ export const en = {
     updateTitle: (name: string, version: string) => `“${name}” ${version} asks for more`,
     notVerified: 'Not verified by Linen. Install extensions only from people you trust.',
     newAccess: 'New access',
+    optionalAccess: 'May ask to connect to',
     cancel: 'Cancel',
     installButton: 'Install',
     update: 'Update',

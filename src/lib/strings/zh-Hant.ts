@@ -147,6 +147,7 @@ export const zhHant: Messages = {
     updateTitle: (name: string, version: string) => `「${name}」${version} 需要更多權限`,
     notVerified: '未經 Linen 驗證。請只安裝你信任的人提供的延伸功能。',
     newAccess: '新的權限',
+    optionalAccess: '可能會請求連線到',
     cancel: '取消',
     installButton: '安裝',
     update: '更新',
