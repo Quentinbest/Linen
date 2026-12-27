@@ -2,6 +2,19 @@
 
 Every Linen release, newest first. Each entry is the summary that goes into the release's notes on GitHub; the release workflow copies it from here (see `.github/workflows/release.yml`).
 
+## v0.8.0 — 2026-12-27
+
+Linen 0.8.0 hardens the reader and library, adds built-in SQLite backup and restore, makes edition replacement reversible, and gives you explicit control over automatic update checks.
+
+- **Library backup and restore:** Open **Settings › Library** to save a consistent online SQLite backup (`linen-backup-*.db`) of your reading places, highlights, notes, and library metadata, or restore from a verified backup without touching files on disk by hand.
+- **Reversible edition replacement:** When you import a newer edition of a book already in your library, Linen shows **Keep both** and **Undo** in the confirmation toast and keeps a snapshot of the previous edition for 14 days so you can also restore it from **Book info**.
+- **Update checks and privacy disclosure:** **Settings › General** adds **Check for updates automatically** (which takes effect immediately without restarting) and **Check now**. **Settings › About** and the README now state the exact three cases where Linen connects to the network: automatic or manual update checks on GitHub Releases, the opt-in extension catalog on GitHub Pages, and hosts you explicitly allow for an extension.
+- **Reader, search, and export hardening:** Stricter HTML, CSS, and SVG sanitization; improved fixed-layout fidelity and chapter-switching lifecycle; a regex search watchdog and mark cap so pathological patterns stay responsive; ruby-aware text selection and copy; CJK-aware library sorting; and unplaced highlights and notes preserved when exporting Markdown.
+- **Extension catalog hardening:** Installing from **Settings › Extensions › Browse** now shows the permission consent sheet before downloading package bytes and enforces archive size limits.
+- **Smaller library and binary:** Dormant sync tables and unused sync crates have been removed. On first launch, Linen saves an automatic pre-migration backup of your database before upgrading the schema (migrations v17 and v18).
+
+**Translations:** unreviewed languages are now marked `(Beta)` in **Settings › General › Language**. Translators can export only the strings added or changed since `v0.3.0` with `node scripts/i18n/export.mjs --since v0.3.0`.
+
 ## v0.6.0 — 2026-11-24
 
 Linen 0.6.0 adds an in-app extension catalog so you can browse and install extensions without downloading `.linenext` files by hand.
