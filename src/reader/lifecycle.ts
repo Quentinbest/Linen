@@ -143,12 +143,21 @@ export async function runScrollSlide<TSlot, TView, TUnit>(opts: {
   opts.setBusy(true)
   try {
     const { view, recycled } = opts.pickView(slots, forward)
-    const slot = await opts.loadUnit(view, unit)
-    if (stale()) return 'stale'
+    let removed: TSlot | undefined
     if (recycled) {
-      if (forward) slots.shift()
-      else slots.pop()
+      removed = forward ? slots.shift() : slots.pop()
     }
+    let slot: TSlot
+    try {
+      slot = await opts.loadUnit(view, unit)
+    } catch (err) {
+      if (removed !== undefined && !stale()) {
+        if (forward) slots.unshift(removed)
+        else slots.push(removed)
+      }
+      throw err
+    }
+    if (stale()) return 'stale'
     if (forward) slots.push(slot)
     else slots.unshift(slot)
     const anchor = slots.indexOf(edge)

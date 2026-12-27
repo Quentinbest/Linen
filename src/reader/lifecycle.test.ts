@@ -276,7 +276,7 @@ describe('B8 runScrollSlide race guard', () => {
     expect(busyLog).toEqual([true])
   })
 
-  it('preserves existing slots when loadUnit rejects during a recycled slide', async () => {
+  it('excludes recycled slot while loadUnit is in flight and restores it if loadUnit rejects', async () => {
     const state = {
       closed: false,
       mode: 'scroll',
@@ -289,6 +289,7 @@ describe('B8 runScrollSlide race guard', () => {
     }
     const placed: number[] = []
     const busyLog: boolean[] = []
+    let slotsDuringLoad: string[] = []
 
     await expect(
       runScrollSlide({
@@ -297,6 +298,7 @@ describe('B8 runScrollSlide race guard', () => {
         adjacentUnit: () => 'D',
         pickView: (slots) => ({ view: slots[0].view, recycled: true }),
         loadUnit: async () => {
+          slotsDuringLoad = state.slots.map((s) => s.id)
           throw new Error('damaged chapter')
         },
         placeSlots: (anchor) => placed.push(anchor),
@@ -304,6 +306,7 @@ describe('B8 runScrollSlide race guard', () => {
       }),
     ).rejects.toThrow('damaged chapter')
 
+    expect(slotsDuringLoad).toEqual(['B', 'C'])
     expect(state.slots.map((s) => s.id)).toEqual(['A', 'B', 'C'])
     expect(placed).toEqual([])
     expect(busyLog).toEqual([true, false])
