@@ -1,10 +1,10 @@
 // PR-13: unattended real-world EPUB corpus smoke runner.
-// Imports each EPUB in LINEN_CORPUS_DIR into a throwaway library, opens it in the real
-// Reader, navigates up to 5 chapters, runs an in-book search, persists and exports a
-// W3C annotation, and asserts 0 crashes and 0 uncaught errors.
+// Imports each EPUB in LINEN_CORPUS_DIR in isolation into a throwaway library, opens it
+// in the real Reader, navigates up to 5 chapters, runs an in-book search to completion,
+// persists and exports a W3C annotation, and asserts 0 crashes and 0 uncaught errors.
 
 import { invoke } from '@tauri-apps/api/core'
-import { mount } from 'svelte'
+import { mount, unmount } from 'svelte'
 import { ipc } from '../app/ipc'
 import type { TestHooks } from '../app/testHooks'
 import { fromRow, toRow, toW3C } from '../lib/annotations/model'
@@ -49,34 +49,6 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
   const files = await invoke<string[]>('spike_corpus_smoke_files')
   log(`corpus-smoke: ${files.length} EPUB(s) queued`)
 
-  const criteria: Criterion[] = []
-  const records: Record<string, unknown>[] = []
-  const startedAt = performance.now()
-
-  // Import all corpus files before mounting App so Library.svelte renders every tile
-  // cleanly from the live backend state without stale-grid races.
-  const imported = await ipc.libraryImport(files)
-  const queuedBooks: { name: string; bookId: string }[] = []
-  for (let i = 0; i < files.length; i++) {
-    const filePath = files[i]
-    const name = filePath.split('/').pop() ?? filePath
-    const report = imported[i]
-    if (!report || report.outcome.kind === 'rejected') {
-      const reason = report?.outcome.kind === 'rejected' ? report.outcome.reason : 'empty'
-      const msg = `import ${report?.outcome.kind ?? 'empty'}: ${reason}`
-      log(`FAIL ${name}: ${msg}`)
-      criteria.push({
-        id: `corpus:${name}`,
-        description: `Import, open, navigate ${CHAPTERS_PER_BOOK} chapters, search, and export annotations for ${name}`,
-        verdict: 'fail',
-        evidence: msg,
-      })
-      records.push({ name, ok: false, error: msg })
-      continue
-    }
-    queuedBooks.push({ name, bookId: report.outcome.book_id })
-  }
-
   const { installThemeCss } = await import('../app/theme')
   await import('../app/base.css')
   installThemeCss()
@@ -84,15 +56,33 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
   document.getElementById('log')!.style.display = 'none'
   document.getElementById('chrome-top')!.style.display = 'none'
   const { default: App } = await import('../App.svelte')
-  mount(App, { target: document.getElementById('reader')! })
+  const target = document.getElementById('reader')!
 
-  for (const { name, bookId } of queuedBooks) {
+  const criteria: Criterion[] = []
+  const records: Record<string, unknown>[] = []
+  const startedAt = performance.now()
+
+  for (const filePath of files) {
+    const name = filePath.split('/').pop() ?? filePath
     const bookStarted = performance.now()
+    let app: ReturnType<typeof mount> | null = null
+    let bookId: string | null = null
     try {
+      // Import each EPUB in isolation before mounting App so duplicate OPF identifiers
+      // or identical files never collide or overwrite an earlier book's edition.
+      const imported = await ipc.libraryImport([filePath])
+      const report = imported[0]
+      if (!report || report.outcome.kind === 'rejected') {
+        const reason = report?.outcome.kind === 'rejected' ? report.outcome.reason : 'empty'
+        throw new Error(`import ${report?.outcome.kind ?? 'empty'}: ${reason}`)
+      }
+      bookId = report.outcome.book_id
+
+      app = mount(App, { target })
       await waitFor('library view', () => document.querySelector('.library'))
       const tile = await waitFor(`library tile for ${name} (${bookId})`, () =>
         document.querySelector<HTMLButtonElement>(
-          `.library .tile[data-book="${CSS.escape(bookId)}"] .open`,
+          `.library .tile[data-book="${CSS.escape(bookId!)}"] .open`,
         ),
       )
       const openStart = performance.now()
@@ -128,8 +118,9 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
         chaptersVisited++
       }
 
-      // Exercise in-book search and ensure it settles cleanly.
+      // Exercise in-book search and wait for the worker search to settle cleanly.
       const query = firstSearchToken(hooks)
+      const search = hooks.reader.search
       hooks.run?.('search.open')
       const searchInput = await waitFor(
         `search input for ${name}`,
@@ -138,18 +129,21 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
             '.search-panel input[type="search"], .search input',
           ),
         5_000,
-      ).catch(() => null)
-      let searchRan = false
-      if (searchInput) {
-        searchInput.value = query
-        searchInput.dispatchEvent(new Event('input', { bubbles: true }))
-        await sleep(600)
-        searchRan = true
-        document.body.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
-        )
-        await sleep(200)
-      }
+      )
+      searchInput.value = query
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await waitFor(
+        `search completion for ${name}`,
+        () => search.query === query && !search.running && search.settled,
+        15_000,
+      )
+      if (search.timedOut) throw new Error(`search timed out for query ${query}`)
+      if (search.invalid) throw new Error(`search reported invalid query ${query}`)
+      const searchCount = search.count
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+      )
+      await sleep(200)
 
       // Persist a representative annotation, read it back, and validate W3C export serialization.
       const now = Date.now()
@@ -171,22 +165,25 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
       const rows = await ipc.annotationsList(bookId)
       const saved = rows.find((r) => r.id === annId)
       if (!saved) throw new Error('saved smoke annotation was not returned by annotations_list')
-      const exported = rows.map((row) => toW3C(fromRow(row), bookId))
+      const exported = rows.map((row) => toW3C(fromRow(row), bookId!))
       const exportedItem = exported.find((a) => a.id === `urn:uuid:${annId}`)
       if (!exportedItem || exportedItem.target.source !== bookId) {
         throw new Error('W3C annotation export failed validation')
       }
 
-      // Return to library and remove this book via the typed IPC wrapper.
+      // Return to library, unmount App, and remove this book so the next book runs in isolation.
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', metaKey: true, bubbles: true }),
       )
       await waitFor('return to library', () => document.querySelector('.library'))
-      await sleep(200)
+      await sleep(150)
+      await unmount(app)
+      app = null
       await ipc.libraryRemove(bookId)
+      bookId = null
 
       const elapsedMs = Math.round(performance.now() - bookStarted)
-      const evidence = `open ${openMs} ms, ${chaptersVisited} ch, search ${searchRan ? `ok (${query})` : 'skipped'}, export ${exported.length} ann, total ${elapsedMs} ms`
+      const evidence = `open ${openMs} ms, ${chaptersVisited} ch, search ${searchCount} hits (${query}), export ${exported.length} ann, total ${elapsedMs} ms`
       log(`PASS ${name}: ${evidence}`)
       criteria.push({
         id: `corpus:${name}`,
@@ -194,7 +191,7 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
         verdict: 'pass',
         evidence,
       })
-      records.push({ name, ok: true, openMs, chaptersVisited, searchRan, elapsedMs })
+      records.push({ name, ok: true, openMs, chaptersVisited, searchCount, elapsedMs })
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       log(`FAIL ${name}: ${msg}`)
@@ -205,11 +202,14 @@ export async function spikeCorpusSmoke(): Promise<SpikeResult> {
         evidence: msg,
       })
       records.push({ name, ok: false, error: msg })
-      // Best-effort return to library before next book.
-      document.body.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', metaKey: true, bubbles: true }),
-      )
-      await sleep(300)
+    } finally {
+      if (app) {
+        await unmount(app).catch(() => {})
+      }
+      if (bookId) {
+        await ipc.libraryRemove(bookId).catch(() => {})
+      }
+      hooks.reader = undefined
     }
   }
 
