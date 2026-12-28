@@ -24,11 +24,33 @@ Linen is a quiet EPUB reader for macOS. It keeps out of the book's way: the text
 
 ### Install
 
-1. You need **macOS 13 or later, with Safari 16.4 or later.** Linen reads books with the system's WebKit, which comes with Safari. On an older WebKit, Linen says so and offers Software Update instead of opening a book.
-2. Download the DMG from the [latest release](https://github.com/Quentinbest/Linen/releases/latest): `aarch64` for Apple silicon, `x64` for Intel Macs. Open it and drag Linen to Applications.
-3. **The first open.** Linen is not yet signed with an Apple Developer ID, so macOS asks before opening it. Control-click Linen and choose **Open**, then **Open** again; or open it once, then choose **Open Anyway** in System Settings › Privacy & Security.
+You need **macOS 13 or later, with Safari 16.4 or later.** Linen reads books with the system's WebKit, which comes with Safari. On an older WebKit, Linen says so and offers Software Update instead of opening a book.
+
+**Install with [Homebrew](https://brew.sh/)**
+
+```sh
+brew tap quentinbest/tap
+brew install --cask quentinbest/tap/linen
+```
+
+If Homebrew reports an untrusted tap, review the [Linen cask](https://github.com/Quentinbest/homebrew-tap/blob/main/Casks/linen.rb) first. If you trust it, run `brew trust --cask quentinbest/tap/linen` and retry the install.
+
+**Install from a DMG**
+
+Download the DMG from the [latest release](https://github.com/Quentinbest/Linen/releases/latest): `aarch64` for Apple silicon, `x64` for Intel Macs. Open it and drag Linen to Applications.
+
+**The first open.** Linen is not yet signed with an Apple Developer ID, so macOS asks before opening it. Control-click Linen and choose **Open**, then **Open** again; or open it once, then choose **Open Anyway** in System Settings › Privacy & Security.
+
+### Updates
 
 Linen checks for an update once a day and installs signed updates by itself (you can turn this off in Settings › General). What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md).
+
+If you installed Linen with Homebrew, you can also update it from Terminal. The `--greedy` flag includes apps with built-in updates.
+
+```sh
+brew update
+brew upgrade --cask --greedy quentinbest/tap/linen
+```
 
 ### Your first book
 

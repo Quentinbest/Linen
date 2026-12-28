@@ -26,11 +26,33 @@ Linen は、macOS 用の静かな EPUB リーダーです。本の邪魔をし�
 
 ### インストール
 
-1. **macOS 13 以降と、Safari 16.4 以降** が必要です。Linen は Safari に含まれるシステムの WebKit でブックを表示します。WebKit が古い場合、Linen はブックを開く代わりにその旨を伝え、ソフトウェアアップデートを案内します。
-2. [最新のリリース](https://github.com/Quentinbest/Linen/releases/latest)から DMG をダウンロードします。Apple シリコンの Mac は `aarch64`、Intel プロセッサの Mac は `x64` です。DMG を開き、Linen を「アプリケーション」フォルダにドラッグします。
-3. **初めて開くとき。** Linen はまだ Apple Developer ID で署名されていないため、開く前に macOS が確認します。Control キーを押しながら Linen をクリックして「開く」を選び、もう一度「開く」をクリックします。または一度開いてから、「システム設定 › プライバシーとセキュリティ」で「このまま開く」を選びます。
+**macOS 13 以降と、Safari 16.4 以降** が必要です。Linen は Safari に含まれるシステムの WebKit でブックを表示します。WebKit が古い場合、Linen はブックを開く代わりにその旨を伝え、ソフトウェアアップデートを案内します。
+
+**[Homebrew](https://brew.sh/) でインストール**
+
+```sh
+brew tap quentinbest/tap
+brew install --cask quentinbest/tap/linen
+```
+
+Homebrew で tap が信頼されていないと表示された場合は、まず [Linen のインストールスクリプト](https://github.com/Quentinbest/homebrew-tap/blob/main/Casks/linen.rb)を確認してください。信頼できる場合は `brew trust --cask quentinbest/tap/linen` を実行し、もう一度インストールしてください。
+
+**DMG からインストール**
+
+[最新のリリース](https://github.com/Quentinbest/Linen/releases/latest)から DMG をダウンロードします。Apple シリコンの Mac は `aarch64`、Intel プロセッサの Mac は `x64` です。DMG を開き、Linen を「アプリケーション」フォルダにドラッグします。
+
+**初めて開くとき。** Linen はまだ Apple Developer ID で署名されていないため、開く前に macOS が確認します。Control キーを押しながら Linen をクリックして「開く」を選び、もう一度「開く」をクリックします。または一度開いてから、「システム設定 › プライバシーとセキュリティ」で「このまま開く」を選びます。
+
+### アップデート
 
 Linen は 1 日に 1 回アップデートを確認し、署名されたアップデートを自動でインストールします（「設定 › 一般」でオフにできます）。各バージョンの変更点は [`CHANGELOG.md`](CHANGELOG.md)（英語）にあります。
+
+Homebrew で Linen をインストールした場合は、ターミナルからも更新できます。`--greedy` を付けると、自動更新機能を備えたアプリも更新の対象になります。
+
+```sh
+brew update
+brew upgrade --cask --greedy quentinbest/tap/linen
+```
 
 ### 最初の 1 冊
 
