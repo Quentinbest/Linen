@@ -2,6 +2,14 @@
 
 Every Linen release, newest first. Each entry is the summary that goes into the release's notes on GitHub; the release workflow copies it from here (see `.github/workflows/release.yml`).
 
+## v0.8.1 — 2026-12-28
+
+Linen 0.8.1 is a security update. We recommend updating before opening books from unfamiliar sources.
+
+- Updated `ammonia` to 4.2.7 to fix a gap in HTML sanitization.
+- Updated `serde_json` to 1.0.157 to address three issues with malformed JSON.
+- Updated `curve25519-dalek` to 5.1.0 in the test and development tools.
+
 ## v0.8.0 — 2026-12-27
 
 Linen 0.8.0 hardens the reader and library, adds built-in SQLite backup and restore, makes edition replacement reversible, and gives you explicit control over automatic update checks.
