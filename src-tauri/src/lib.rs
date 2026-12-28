@@ -195,6 +195,7 @@ pub fn run() {
         spikes::spike_read_corpus,
         spikes::spike_corpus_path,
         spikes::spike_corpus_dir,
+        spikes::spike_corpus_smoke_files,
         spikes::spike_install_ext,
         spikes::spike_install_unchecked,
         spikes::spike_read_file,
