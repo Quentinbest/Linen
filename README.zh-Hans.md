@@ -26,11 +26,33 @@ Linen 是一款安静的 macOS EPUB 阅读器。它不打扰你读书：正文�
 
 ### 安装
 
-1. 需要 **macOS 13 或更高版本，并安装 Safari 16.4 或更高版本。** Linen 使用随 Safari 提供的系统 WebKit 排版书籍。如果 WebKit 版本过旧，Linen 会给出提示并引导你前往软件更新，而不会打开书籍。
-2. 从[最新版本](https://github.com/Quentinbest/Linen/releases/latest)下载 DMG：Apple 芯片选择 `aarch64`，Intel 芯片的 Mac 选择 `x64`。打开 DMG，把 Linen 拖到“应用程序”文件夹。
-3. **首次打开。** Linen 尚未使用 Apple Developer ID 签名，因此 macOS 会在打开前询问。按住 Control 键点按 Linen，选择“打开”，再点“打开”；或者先打开一次，然后在“系统设置 › 隐私与安全性”中选择“仍要打开”。
+需要 **macOS 13 或更高版本，并安装 Safari 16.4 或更高版本。** Linen 使用随 Safari 提供的系统 WebKit 排版书籍。如果 WebKit 版本过旧，Linen 会给出提示并引导你前往软件更新，而不会打开书籍。
+
+**通过 [Homebrew](https://brew.sh/) 安装**
+
+```sh
+brew tap quentinbest/tap
+brew install --cask quentinbest/tap/linen
+```
+
+如果 Homebrew 提示软件源不受信任，请先查看 [Linen 的安装脚本](https://github.com/Quentinbest/homebrew-tap/blob/main/Casks/linen.rb)。确认可信后，运行 `brew trust --cask quentinbest/tap/linen`，再重新执行安装命令。
+
+**通过 DMG 安装**
+
+从[最新版本](https://github.com/Quentinbest/Linen/releases/latest)下载 DMG：Apple 芯片选择 `aarch64`，Intel 芯片的 Mac 选择 `x64`。打开 DMG，把 Linen 拖到“应用程序”文件夹。
+
+**首次打开。** Linen 尚未使用 Apple Developer ID 签名，因此 macOS 会在打开前询问。按住 Control 键点按 Linen，选择“打开”，再点“打开”；或者先打开一次，然后在“系统设置 › 隐私与安全性”中选择“仍要打开”。
+
+### 更新
 
 Linen 每天检查一次更新，并自动安装经过签名的更新（可在“设置 › 通用”中关闭）。各版本的改动见 [`CHANGELOG.md`](CHANGELOG.md)（英文）。
+
+如果你通过 Homebrew 安装了 Linen，也可以在终端中更新。加上 `--greedy` 参数，Homebrew 就会检查自带更新功能的应用。
+
+```sh
+brew update
+brew upgrade --cask --greedy quentinbest/tap/linen
+```
 
 ### 读第一本书
 
