@@ -1,0 +1,26 @@
+name: Notify Homebrew tap
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    if: >-
+      github.repository == 'Quentinbest/Linen' &&
+      ((github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger the Linen cask update
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the HOMEBREW_TAP_TOKEN repository secret to dispatch the tap workflow."
+            exit 1
+          fi
+          gh workflow run update-linen.yml --repo Quentinbest/homebrew-tap --ref main
