@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { spikeA } from './a-rendering'
 import { log, report, type SpikeResult } from './common'
+import { spikeCorpusSmoke } from './corpusSmoke'
 import { spikeD, spikeDTurns } from './d-fidelity'
 import { spikeE } from './e-isolation'
 import {
@@ -39,6 +40,7 @@ const SPIKES: Record<string, () => Promise<SpikeResult>> = {
   x3: spikeX3,
   seed500: spikeSeed500,
   lang: spikeLang,
+  corpus: spikeCorpusSmoke,
 }
 
 async function main() {

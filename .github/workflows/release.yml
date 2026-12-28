@@ -127,7 +127,21 @@ jobs:
             echo "TAURI_SIGNING_PRIVATE_KEY<<EOF"; echo "$UPDATE_KEY"; echo "EOF"
             echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$UPDATE_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+          require_signed=0
+          case "$GITHUB_REF_NAME" in
+            v[1-9]*) require_signed=1 ;;
+          esac
+          has_notary=0
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_PRIVATE_KEY" ]; then
+            has_notary=1
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            has_notary=1
+          fi
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            if [ "$require_signed" -eq 1 ] && [ "$has_notary" -ne 1 ]; then
+              echo "Refusing $GITHUB_REF_NAME without Apple notarization secrets (item 133)" >&2
+              exit 1
+            fi
             echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
             security create-keychain -p ci build.keychain
             security default-keychain -s build.keychain
@@ -137,6 +151,7 @@ jobs:
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci build.keychain
             rm "$RUNNER_TEMP/certificate.p12"
             echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            echo "LINEN_SIGNED_RELEASE=1" >> "$GITHUB_ENV"
             if [ -n "$APPLE_API_PRIVATE_KEY" ]; then
               printf '%s' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
               {
@@ -151,9 +166,13 @@ jobs:
                 echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
               } >> "$GITHUB_ENV"
             fi
+          elif [ "$require_signed" -eq 1 ]; then
+            echo "Refusing $GITHUB_REF_NAME without Developer ID signing secrets (APPLE_CERTIFICATE, APPLE_SIGNING_IDENTITY, APPLE_CERTIFICATE_PASSWORD; item 133)" >&2
+            exit 1
           else
-            # Ad-hoc until the Developer ID exists (item 28).
+            # Ad-hoc allowed only for pre-1.0 releases (item 28, item 133).
             echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "LINEN_SIGNED_RELEASE=0" >> "$GITHUB_ENV"
           fi
 
       - uses: tauri-apps/tauri-action@v0
@@ -175,3 +194,10 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:CFBundleTypeExtensions' "$plist" | grep -q epub
           codesign --verify --deep --strict --verbose=2 "$app"
           test -f "$app.tar.gz.sig"
+          if [ "${LINEN_SIGNED_RELEASE:-0}" = "1" ]; then
+            spctl -a -t exec -vv "$app"
+            xcrun stapler validate "$app"
+            dmg=$(ls src-tauri/target/${{ matrix.target }}/release/bundle/dmg/Linen_*.dmg | head -1)
+            test -f "$dmg"
+            xcrun stapler validate "$dmg"
+          fi

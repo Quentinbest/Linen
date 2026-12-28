@@ -281,6 +281,45 @@ pub fn spike_corpus_path(name: String) -> Result<String, String> {
     Err(format!("not in corpus: {name}"))
 }
 
+/// PR-13: list EPUB files inside `LINEN_CORPUS_DIR` (default `corpus/cache`), sorted by name,
+/// optionally capped by `LINEN_CORPUS_LIMIT` for unattended real-world corpus smoke runs.
+#[tauri::command]
+pub fn spike_corpus_smoke_files() -> Result<Vec<String>, String> {
+    let dir = std::env::var_os("LINEN_CORPUS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("corpus/cache"));
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![dir.clone()];
+    while let Some(cur) = stack.pop() {
+        for entry in std::fs::read_dir(&cur).map_err(|e| format!("{}: {e}", cur.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("epub"))
+            {
+                out.push(path.canonicalize().map_err(|e| e.to_string())?);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
+    if let Ok(limit_str) = std::env::var("LINEN_CORPUS_LIMIT") {
+        if let Ok(limit) = limit_str.trim().parse::<usize>() {
+            if limit > 0 {
+                out.truncate(limit);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("no .epub files found in {}", dir.display()));
+    }
+    Ok(out.into_iter().map(|p| p.display().to_string()).collect())
+}
+
 pub fn setup<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
     let window = app
         .get_webview_window("main")
