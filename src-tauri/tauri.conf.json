@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Linen",
-  "version": "0.8.1",
+  "version": "0.9.0-rc",
   "identifier": "app.linen.reader",
   "build": {
     "frontendDist": "../dist",

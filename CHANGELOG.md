@@ -2,6 +2,13 @@
 
 Every Linen release, newest first. Each entry is the summary that goes into the release's notes on GitHub; the release workflow copies it from here (see `.github/workflows/release.yml`).
 
+## v0.9.0-rc — 2026-12-29
+
+Linen 0.9.0-rc is the pre-1.0 release candidate for external macOS reader trials. It includes every reader, library, backup, security, and Homebrew documentation update from `v0.8.0` and `v0.8.1`, plus the `v1.0.0` release verification gates.
+
+- **Pre-release signing note:** This release candidate is ad-hoc signed with Ed25519-signed updater archives (`v1.0.0` remains gated on Apple Developer ID signing and notarization). On first launch, allow Linen in **System Settings › Privacy & Security** or install with Homebrew `--no-quarantine`.
+- **Verification and release readiness:** Includes the unattended EPUB corpus smoke runner (`scripts/corpus-smoke.sh`, exercised across 47 real-world EPUBs), the `v1.*` fail-closed Developer ID release gate, and the `v1.0.0` acceptance checklist.
+
 ## v0.8.1 — 2026-12-28
 
 Linen 0.8.1 is a security update. We recommend updating before opening books from unfamiliar sources.
