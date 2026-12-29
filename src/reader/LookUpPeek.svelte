@@ -34,9 +34,12 @@
   // near the page foot, and never covers the selected lines (EQ5). Its height is at
   // most half the window; when neither side has room it takes the side with more,
   // minus 16 px, and the answer scrolls (LK13).
+  import { onDestroy } from 'svelte'
+  import Icon from '../components/Icon.svelte'
   import { t } from '../lib/strings'
   import type { SelectionContext } from '../lib/lookup/context'
   import { providerMenu, sourceLabel, type LookupProvider } from '../lib/lookup/providers'
+  import { COPY_MORPH_MS, createTransientTimer } from './copyFeedback'
 
   let {
     word,
@@ -73,7 +76,7 @@
     current: string
     shown: PeekState
     onprovider: (key: string) => void
-    oncopy: (text: string) => void
+    oncopy: (text: string) => void | Promise<boolean>
     onsearch: () => void
     /** The Mac's dictionaries: Open in Dictionary. */
     onopen: () => void
@@ -108,6 +111,32 @@
   let menuTop = $state(36)
   let winW = $state(innerWidth)
   let winH = $state(innerHeight)
+  let copied = $state(false)
+  let copyMinWidth = $state<number | null>(null)
+  let copyGen = 0
+  const copyTimer = createTransientTimer()
+
+  function resetCopyFeedback() {
+    copyGen += 1
+    copyTimer.cancel()
+    copied = false
+    copyMinWidth = null
+  }
+
+  async function handleCopy(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const measured = e.currentTarget.getBoundingClientRect().width
+    const gen = ++copyGen
+    const ok = await oncopy(copyText)
+    if (gen !== copyGen || ok === false) return
+    if (copyMinWidth === null) copyMinWidth = measured
+    copied = true
+    copyTimer.schedule(COPY_MORPH_MS, () => {
+      if (gen === copyGen) {
+        copied = false
+        copyMinWidth = null
+      }
+    })
+  }
 
   const provider = $derived(providers.find((p) => p.key === current) ?? providers[0])
   const menu = $derived(providerMenu(providers, current))
@@ -165,6 +194,12 @@
     view = 'main'
     menuOpen = false
   })
+  $effect(() => {
+    void shown
+    void result
+    resetCopyFeedback()
+  })
+  onDestroy(resetCopyFeedback)
 
   /** EA1: Tab from the selection enters the peek. */
   export function focusFirst() {
@@ -425,7 +460,20 @@
       {:else if result?.status === 'needs_context'}
         <button type="button" onclick={onsearch}>{t.lens.searchInBook}</button>
       {:else if result}
-        <button type="button" onclick={() => oncopy(copyText)}>{t.lens.copyExplanation}</button>
+        <button
+          type="button"
+          class="copy-btn"
+          class:copied
+          style:min-width={copyMinWidth !== null ? `${copyMinWidth}px` : undefined}
+          aria-label={t.lens.copyExplanation}
+          onclick={handleCopy}
+        >
+          {#if copied}
+            <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
+          {:else}
+            {t.lens.copyExplanation}
+          {/if}
+        </button>
         {#if result.details?.length}
           <button
             type="button"
@@ -777,6 +825,16 @@
   }
   .footer button:hover {
     background: var(--hover-wash);
+  }
+  .footer .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    box-sizing: border-box;
+  }
+  .footer .copy-btn.copied {
+    color: var(--accent);
   }
   .footer .primary {
     background: var(--accent);

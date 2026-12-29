@@ -2,17 +2,55 @@
   // Footnote peek (N9; Screen 17). Opens below the marker, or above it near the
   // page foot, and never covers the marker's line; it never navigates. The note is
   // copied in as safe structure (notes.ts). Esc closes and returns focus to the marker.
+  import { onDestroy } from 'svelte'
+  import Icon from '../components/Icon.svelte'
   import { t } from '../lib/strings'
   import { bookLang } from './bookLang'
   const lang = bookLang()
   import type { NoteEvent } from './engine'
   import { copyNote } from './notes'
+  import { COPY_MORPH_MS, createTransientTimer } from './copyFeedback'
 
-  let { note, onopen, oncopy }: { note: NoteEvent; onopen: () => void; oncopy: () => void } =
-    $props()
+  let {
+    note,
+    onopen,
+    oncopy,
+  }: { note: NoteEvent; onopen: () => void; oncopy: () => void | Promise<boolean> } = $props()
 
   let peek: HTMLElement | undefined = $state()
   let height = $state(0)
+  let copied = $state(false)
+  let copyMinWidth = $state<number | null>(null)
+  let copyGen = 0
+  const copyTimer = createTransientTimer()
+
+  function resetCopyFeedback() {
+    copyGen += 1
+    copyTimer.cancel()
+    copied = false
+    copyMinWidth = null
+  }
+
+  async function handleCopy(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const measured = e.currentTarget.getBoundingClientRect().width
+    const gen = ++copyGen
+    const ok = await oncopy()
+    if (gen !== copyGen || ok === false) return
+    if (copyMinWidth === null) copyMinWidth = measured
+    copied = true
+    copyTimer.schedule(COPY_MORPH_MS, () => {
+      if (gen === copyGen) {
+        copied = false
+        copyMinWidth = null
+      }
+    })
+  }
+
+  $effect(() => {
+    void note
+    resetCopyFeedback()
+  })
+  onDestroy(resetCopyFeedback)
 
   const WIDTH = 440
   const GAP = 12
@@ -58,7 +96,20 @@
   <div class="actions">
     <button type="button" class="open" onclick={onopen}>{t.peek.openInPlace}</button>
     {#if note.note}
-      <button type="button" class="copy" onclick={oncopy}>{t.peek.copy}</button>
+      <button
+        type="button"
+        class="copy"
+        class:copied
+        style:min-width={copyMinWidth !== null ? `${copyMinWidth}px` : undefined}
+        aria-label={t.peek.copy}
+        onclick={handleCopy}
+      >
+        {#if copied}
+          <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
+        {:else}
+          {t.peek.copy}
+        {/if}
+      </button>
     {/if}
   </div>
 </div>
@@ -134,6 +185,11 @@
     color: var(--ink);
   }
   .copy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    box-sizing: border-box;
     border: 1px solid transparent;
     background: none;
     color: var(--accent);

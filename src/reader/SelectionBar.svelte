@@ -18,6 +18,7 @@
   import { MOTION } from '../lib/theme/tokens'
   import { COLORS } from './annotations.svelte'
   import { tooltipTiming } from './barTooltip'
+  import type { CopyAnchor } from './copyFeedback'
   import type { HighlightColor } from '../lib/annotations/model'
   import type { LookupIcon } from '../lib/extensions/types'
 
@@ -54,7 +55,7 @@
     color: HighlightColor
     onhighlight: (c: HighlightColor) => void
     onnote: () => void
-    oncopy: () => void
+    oncopy: (anchor?: CopyAnchor) => void
     onsearch: () => void
     /** 1.1: the dictionary peek. */
     onlookup?: () => void
@@ -287,7 +288,10 @@
       tabindex="-1"
       aria-label={t.annotations.copy}
       data-tip={t.annotations.copy}
-      onclick={oncopy}
+      onclick={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect()
+        oncopy({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+      }}
     >
       <Icon name="copy" size={18} />
     </button>
