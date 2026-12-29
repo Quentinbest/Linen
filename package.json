@@ -1,7 +1,7 @@
 {
   "name": "linen",
   "private": true,
-  "version": "0.8.1",
+  "version": "0.9.0-rc",
   "type": "module",
   "packageManager": "pnpm@11.1.3",
   "scripts": {
