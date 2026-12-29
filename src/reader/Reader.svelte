@@ -57,6 +57,13 @@
   import { cfiOrder } from './engine'
   import SelectionBar from './SelectionBar.svelte'
   import NoteCard from './NoteCard.svelte'
+  import {
+    COPY_PILL_MS,
+    clampCopyPillPosition,
+    createTransientTimer,
+    type CopyAnchor,
+    type CopyPillState,
+  } from './copyFeedback'
   import NotesPanel from './NotesPanel.svelte'
   import { buildAnnotationCollection } from './annotationCollection'
   import { Annotations, COLORS, UndoStack } from './annotations.svelte'
@@ -696,9 +703,58 @@
     engine?.focusPage()
   }
 
+  let copyPill = $state<CopyPillState>({ kind: 'idle' })
+  let copyPillWidth = $state(80)
+  let copyPillHeight = $state(28)
+  let copyViewportWidth = $state(window.innerWidth)
+  let copyPillSeq = 0
+  const copyPillTimer = createTransientTimer()
+  const copyPillPos = $derived(
+    copyPill.kind === 'shown'
+      ? clampCopyPillPosition(
+          { x: copyPill.x, y: copyPill.y },
+          copyViewportWidth,
+          copyPillWidth,
+          copyPillHeight,
+        )
+      : null,
+  )
+
+  function clearCopyPill() {
+    copyPillSeq += 1
+    copyPillTimer.cancel()
+    copyPill = { kind: 'idle' }
+  }
+
+  function showCopyPill(anchor: CopyAnchor, seq: number) {
+    copyViewportWidth = window.innerWidth
+    copyPill = { kind: 'shown', x: anchor.x, y: anchor.y, label: t.annotations.copied, seq }
+    copyPillTimer.schedule(COPY_PILL_MS, () => {
+      if (copyPill.kind === 'shown' && copyPill.seq === seq) copyPill = { kind: 'idle' }
+    })
+  }
+
+  $effect(() => {
+    const onCopyResize = () => {
+      copyViewportWidth = window.innerWidth
+    }
+    window.addEventListener('resize', onCopyResize)
+    return () => window.removeEventListener('resize', onCopyResize)
+  })
+  $effect(() => {
+    if (!active) untrack(clearCopyPill)
+  })
+  $effect(() => () => clearCopyPill())
+
   /** B4: Copy copies the plain text only. */
-  function copyText(text: string) {
-    void ipc.copyText(text).then(() => announce(t.annotations.copied))
+  function copyText(text: string): Promise<boolean> {
+    return ipc.copyText(text).then(
+      () => {
+        announce(t.annotations.copied)
+        return true
+      },
+      () => false,
+    )
   }
 
   function searchFor(text: string) {
@@ -1043,9 +1099,24 @@
     dispatch({ type: 'closeFloating' })
     void engine?.openNoteInPlace(n)
   }
-  function copyNote() {
-    if (!note?.note) return
-    void ipc.copyText(noteText(note.note)).then(() => announce(t.peek.copied))
+  function copyNote(): Promise<boolean> {
+    if (!note?.note) return Promise.resolve(false)
+    return ipc.copyText(noteText(note.note)).then(
+      () => {
+        announce(t.peek.copied)
+        return true
+      },
+      () => false,
+    )
+  }
+  function copyExplanation(text: string): Promise<boolean> {
+    return ipc.copyText(text).then(
+      () => {
+        announce(t.lens.copied)
+        return true
+      },
+      () => false,
+    )
   }
   // ---- The lookup peek: 1.1's dictionary peek (approved 2026-10-01), grown into
   // Reading Lens's (LK1–LK15). This Mac's dictionaries send nothing anywhere; an
@@ -1705,6 +1776,7 @@
   function onRelocate(l: ReaderLocation) {
     const prev = location
     location = l
+    if (prev && prev.cfi !== l.cfi) clearCopyPill()
     if (active) sessions.moved(l.fraction, l.reason === 'page')
     if (engine) zoom = engine.zoom
     // A chunked chapter's page count covers one chunk (L16): it is not the section's.
@@ -2686,7 +2758,7 @@
         current={lookup.current}
         shown={lookup.state}
         onprovider={chooseProvider}
-        oncopy={(text) => void ipc.copyText(text).then(() => announce(t.lens.copied))}
+        oncopy={copyExplanation}
         onopen={openInDictionary}
         onsearch={() => {
           const word = lookup?.word ?? ''
@@ -2768,9 +2840,18 @@
         color={existing?.color ?? annotations.lastColor}
         onhighlight={(c) => (bar?.id ? recolor(bar.id, c) : highlightSelection(c))}
         onnote={() => (bar?.id ? openNote(bar.id) : noteOnSelection())}
-        oncopy={() => {
-          copyText(existing ? existing.quote.exact : (selection?.text ?? ''))
+        oncopy={(anchor) => {
+          const text = existing ? existing.quote.exact : (selection?.text ?? '')
+          const reqSeq = ++copyPillSeq
           closeBar(false)
+          void copyText(text).then((ok) => {
+            if (reqSeq !== copyPillSeq) return
+            if (!ok) {
+              clearCopyPill()
+              return
+            }
+            if (anchor && active) showCopyPill(anchor, reqSeq)
+          })
         }}
         onsearch={() => searchFor(selection?.text ?? '')}
         onlookup={lookUpSelection}
@@ -2792,6 +2873,21 @@
         }}
         shortcut={barShortcut}
       />
+    {/if}
+    {#if copyPill.kind === 'shown' && copyPillPos}
+      {#key copyPill.seq}
+        <div
+          class="copy-pill"
+          aria-hidden="true"
+          bind:clientWidth={copyPillWidth}
+          bind:clientHeight={copyPillHeight}
+          style:left="{copyPillPos.left}px"
+          style:top="{copyPillPos.top}px"
+        >
+          <Icon name="check" size={14} />
+          <span>{copyPill.label}</span>
+        </div>
+      {/key}
     {/if}
     {#if noteOpen && noteFor}
       {@const a = annotations.get(noteFor)}
@@ -3330,5 +3426,40 @@
     text-align: center;
     font: 12px var(--font-ui);
     color: var(--ink-secondary);
+  }
+  .copy-pill {
+    position: fixed;
+    z-index: 45;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--tooltip);
+    color: var(--tooltip-ink);
+    box-shadow: 0 4px 12px rgba(40, 30, 20, 0.2);
+    font: 500 12px/1.3 var(--font-ui);
+    white-space: nowrap;
+    pointer-events: none;
+    animation: copy-pill-in var(--motion-popover, 140ms) ease-out;
+  }
+  :global([data-theme='night']) .copy-pill {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  }
+  @keyframes copy-pill-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .copy-pill {
+      animation: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .copy-pill {
+      border: 1px solid CanvasText;
+    }
   }
 </style>

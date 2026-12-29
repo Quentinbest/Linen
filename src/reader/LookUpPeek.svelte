@@ -34,9 +34,12 @@
   // near the page foot, and never covers the selected lines (EQ5). Its height is at
   // most half the window; when neither side has room it takes the side with more,
   // minus 16 px, and the answer scrolls (LK13).
+  import { onDestroy } from 'svelte'
+  import Icon from '../components/Icon.svelte'
   import { t } from '../lib/strings'
   import type { SelectionContext } from '../lib/lookup/context'
   import { providerMenu, sourceLabel, type LookupProvider } from '../lib/lookup/providers'
+  import { COPY_MORPH_MS, createTransientTimer } from './copyFeedback'
 
   let {
     word,
@@ -73,7 +76,7 @@
     current: string
     shown: PeekState
     onprovider: (key: string) => void
-    oncopy: (text: string) => void
+    oncopy: (text: string) => void | Promise<boolean>
     onsearch: () => void
     /** The Mac's dictionaries: Open in Dictionary. */
     onopen: () => void
@@ -108,6 +111,29 @@
   let menuTop = $state(36)
   let winW = $state(innerWidth)
   let winH = $state(innerHeight)
+  let copied = $state(false)
+  let copyGen = 0
+  const copyTimer = createTransientTimer()
+
+  function resetCopyFeedback() {
+    copyGen += 1
+    copyTimer.cancel()
+    copied = false
+  }
+
+  async function handleCopy() {
+    const gen = ++copyGen
+    const ok = await oncopy(copyText)
+    if (gen !== copyGen) return
+    if (ok === false) {
+      resetCopyFeedback()
+      return
+    }
+    copied = true
+    copyTimer.schedule(COPY_MORPH_MS, () => {
+      if (gen === copyGen) copied = false
+    })
+  }
 
   const provider = $derived(providers.find((p) => p.key === current) ?? providers[0])
   const menu = $derived(providerMenu(providers, current))
@@ -165,6 +191,13 @@
     view = 'main'
     menuOpen = false
   })
+  $effect(() => {
+    void shown
+    void result
+    void view
+    resetCopyFeedback()
+  })
+  onDestroy(resetCopyFeedback)
 
   /** EA1: Tab from the selection enters the peek. */
   export function focusFirst() {
@@ -425,7 +458,20 @@
       {:else if result?.status === 'needs_context'}
         <button type="button" onclick={onsearch}>{t.lens.searchInBook}</button>
       {:else if result}
-        <button type="button" onclick={() => oncopy(copyText)}>{t.lens.copyExplanation}</button>
+        <button
+          type="button"
+          class="copy-btn"
+          class:copied
+          aria-label={t.lens.copyExplanation}
+          onclick={handleCopy}
+        >
+          <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}
+            >{t.lens.copyExplanation}</span
+          >
+          <span class="copy-slot" class:hidden={!copied} aria-hidden={!copied || undefined}>
+            <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
+          </span>
+        </button>
         {#if result.details?.length}
           <button
             type="button"
@@ -777,6 +823,26 @@
   }
   .footer button:hover {
     background: var(--hover-wash);
+  }
+  .footer .copy-btn {
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
+    box-sizing: border-box;
+  }
+  .footer .copy-slot {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .footer .copy-slot.hidden {
+    visibility: hidden;
+  }
+  .footer .copy-btn.copied {
+    color: var(--accent);
   }
   .footer .primary {
     background: var(--accent);

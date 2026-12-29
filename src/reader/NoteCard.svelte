@@ -11,6 +11,7 @@
   const lang = bookLang()
   import type { Annotation, HighlightColor } from '../lib/annotations/model'
   import { COLORS } from './annotations.svelte'
+  import { COPY_MORPH_MS, createTransientTimer } from './copyFeedback'
 
   let {
     annotation,
@@ -28,7 +29,7 @@
     place: { left: number; top: number; dotX: number; dotY: number } | null
     onsave: (text: string) => Promise<void>
     oncolor: (c: HighlightColor) => void
-    oncopy: () => void
+    oncopy: () => void | Promise<boolean>
     ondelete: () => void
     onclose: () => void
   } = $props()
@@ -42,6 +43,34 @@
   let timer = 0
   let field: HTMLTextAreaElement | undefined = $state()
   let card: HTMLElement | undefined = $state()
+  let copied = $state(false)
+  let copyGen = 0
+  const copyTimer = createTransientTimer()
+
+  function resetCopyFeedback() {
+    copyGen += 1
+    copyTimer.cancel()
+    copied = false
+  }
+
+  async function handleCopy() {
+    const gen = ++copyGen
+    const ok = await oncopy()
+    if (gen !== copyGen) return
+    if (ok === false) {
+      resetCopyFeedback()
+      return
+    }
+    copied = true
+    copyTimer.schedule(COPY_MORPH_MS, () => {
+      if (gen === copyGen) copied = false
+    })
+  }
+
+  $effect(() => {
+    void annotation.id
+    resetCopyFeedback()
+  })
 
   /** Save now what was typed (on close, page turn and quit: S6, N5). */
   export function flush() {
@@ -92,7 +121,10 @@
   )
 
   onMount(() => field?.focus())
-  onDestroy(flush)
+  onDestroy(() => {
+    flush()
+    resetCopyFeedback()
+  })
 </script>
 
 <div
@@ -150,8 +182,14 @@
     {/each}
     <span class="grow"></span>
     {#if mode === 'margin'}
-      <button type="button" class="icon" aria-label={t.annotations.copyNote} onclick={oncopy}>
-        <Icon name="copy" size={15} />
+      <button
+        type="button"
+        class="icon"
+        class:copied
+        aria-label={t.annotations.copyNote}
+        onclick={handleCopy}
+      >
+        <Icon name={copied ? 'check' : 'copy'} size={15} />
       </button>
       <button type="button" class="icon" aria-label={t.annotations.deleteNote} onclick={ondelete}>
         <Icon name="trash" size={15} />
@@ -323,6 +361,9 @@
   .icon:hover {
     background: var(--hover-wash);
     color: var(--ink);
+  }
+  .icon.copied {
+    color: var(--accent);
   }
   .button {
     height: 36px;

@@ -2,17 +2,52 @@
   // Footnote peek (N9; Screen 17). Opens below the marker, or above it near the
   // page foot, and never covers the marker's line; it never navigates. The note is
   // copied in as safe structure (notes.ts). Esc closes and returns focus to the marker.
+  import { onDestroy } from 'svelte'
+  import Icon from '../components/Icon.svelte'
   import { t } from '../lib/strings'
   import { bookLang } from './bookLang'
   const lang = bookLang()
   import type { NoteEvent } from './engine'
   import { copyNote } from './notes'
+  import { COPY_MORPH_MS, createTransientTimer } from './copyFeedback'
 
-  let { note, onopen, oncopy }: { note: NoteEvent; onopen: () => void; oncopy: () => void } =
-    $props()
+  let {
+    note,
+    onopen,
+    oncopy,
+  }: { note: NoteEvent; onopen: () => void; oncopy: () => void | Promise<boolean> } = $props()
 
   let peek: HTMLElement | undefined = $state()
   let height = $state(0)
+  let copied = $state(false)
+  let copyGen = 0
+  const copyTimer = createTransientTimer()
+
+  function resetCopyFeedback() {
+    copyGen += 1
+    copyTimer.cancel()
+    copied = false
+  }
+
+  async function handleCopy() {
+    const gen = ++copyGen
+    const ok = await oncopy()
+    if (gen !== copyGen) return
+    if (ok === false) {
+      resetCopyFeedback()
+      return
+    }
+    copied = true
+    copyTimer.schedule(COPY_MORPH_MS, () => {
+      if (gen === copyGen) copied = false
+    })
+  }
+
+  $effect(() => {
+    void note
+    resetCopyFeedback()
+  })
+  onDestroy(resetCopyFeedback)
 
   const WIDTH = 440
   const GAP = 12
@@ -58,7 +93,14 @@
   <div class="actions">
     <button type="button" class="open" onclick={onopen}>{t.peek.openInPlace}</button>
     {#if note.note}
-      <button type="button" class="copy" onclick={oncopy}>{t.peek.copy}</button>
+      <button type="button" class="copy" class:copied aria-label={t.peek.copy} onclick={handleCopy}>
+        <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}
+          >{t.peek.copy}</span
+        >
+        <span class="copy-slot" class:hidden={!copied} aria-hidden={!copied || undefined}>
+          <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
+        </span>
+      </button>
     {/if}
   </div>
 </div>
@@ -134,10 +176,25 @@
     color: var(--ink);
   }
   .copy {
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
+    box-sizing: border-box;
     border: 1px solid transparent;
     background: none;
     color: var(--accent);
     font-weight: 600;
+  }
+  .copy-slot {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .copy-slot.hidden {
+    visibility: hidden;
   }
   .open:hover,
   .copy:hover {
