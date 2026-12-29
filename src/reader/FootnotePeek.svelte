@@ -20,7 +20,6 @@
   let peek: HTMLElement | undefined = $state()
   let height = $state(0)
   let copied = $state(false)
-  let copyMinWidth = $state<number | null>(null)
   let copyGen = 0
   const copyTimer = createTransientTimer()
 
@@ -28,21 +27,19 @@
     copyGen += 1
     copyTimer.cancel()
     copied = false
-    copyMinWidth = null
   }
 
-  async function handleCopy(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
-    const measured = e.currentTarget.getBoundingClientRect().width
+  async function handleCopy() {
     const gen = ++copyGen
     const ok = await oncopy()
-    if (gen !== copyGen || ok === false) return
-    if (copyMinWidth === null) copyMinWidth = measured
+    if (gen !== copyGen) return
+    if (ok === false) {
+      resetCopyFeedback()
+      return
+    }
     copied = true
     copyTimer.schedule(COPY_MORPH_MS, () => {
-      if (gen === copyGen) {
-        copied = false
-        copyMinWidth = null
-      }
+      if (gen === copyGen) copied = false
     })
   }
 
@@ -96,19 +93,13 @@
   <div class="actions">
     <button type="button" class="open" onclick={onopen}>{t.peek.openInPlace}</button>
     {#if note.note}
-      <button
-        type="button"
-        class="copy"
-        class:copied
-        style:min-width={copyMinWidth !== null ? `${copyMinWidth}px` : undefined}
-        aria-label={t.peek.copy}
-        onclick={handleCopy}
-      >
-        {#if copied}
+      <button type="button" class="copy" class:copied aria-label={t.peek.copy} onclick={handleCopy}>
+        <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}
+          >{t.peek.copy}</span
+        >
+        <span class="copy-slot" class:hidden={!copied} aria-hidden={!copied || undefined}>
           <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
-        {:else}
-          {t.peek.copy}
-        {/if}
+        </span>
       </button>
     {/if}
   </div>
@@ -185,15 +176,25 @@
     color: var(--ink);
   }
   .copy {
-    display: inline-flex;
+    display: inline-grid;
     align-items: center;
-    justify-content: center;
-    gap: 5px;
+    justify-items: center;
     box-sizing: border-box;
     border: 1px solid transparent;
     background: none;
     color: var(--accent);
     font-weight: 600;
+  }
+  .copy-slot {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .copy-slot.hidden {
+    visibility: hidden;
   }
   .open:hover,
   .copy:hover {

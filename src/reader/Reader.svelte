@@ -706,13 +706,14 @@
   let copyPill = $state<CopyPillState>({ kind: 'idle' })
   let copyPillWidth = $state(80)
   let copyPillHeight = $state(28)
+  let copyViewportWidth = $state(window.innerWidth)
   let copyPillSeq = 0
   const copyPillTimer = createTransientTimer()
   const copyPillPos = $derived(
     copyPill.kind === 'shown'
       ? clampCopyPillPosition(
           { x: copyPill.x, y: copyPill.y },
-          window.innerWidth,
+          copyViewportWidth,
           copyPillWidth,
           copyPillHeight,
         )
@@ -725,14 +726,21 @@
     copyPill = { kind: 'idle' }
   }
 
-  function showCopyPill(anchor: CopyAnchor) {
-    const seq = ++copyPillSeq
+  function showCopyPill(anchor: CopyAnchor, seq: number) {
+    copyViewportWidth = window.innerWidth
     copyPill = { kind: 'shown', x: anchor.x, y: anchor.y, label: t.annotations.copied, seq }
     copyPillTimer.schedule(COPY_PILL_MS, () => {
       if (copyPill.kind === 'shown' && copyPill.seq === seq) copyPill = { kind: 'idle' }
     })
   }
 
+  $effect(() => {
+    const onCopyResize = () => {
+      copyViewportWidth = window.innerWidth
+    }
+    window.addEventListener('resize', onCopyResize)
+    return () => window.removeEventListener('resize', onCopyResize)
+  })
   $effect(() => {
     if (!active) untrack(clearCopyPill)
   })
@@ -2834,10 +2842,15 @@
         onnote={() => (bar?.id ? openNote(bar.id) : noteOnSelection())}
         oncopy={(anchor) => {
           const text = existing ? existing.quote.exact : (selection?.text ?? '')
-          const reqSeq = copyPillSeq
+          const reqSeq = ++copyPillSeq
           closeBar(false)
           void copyText(text).then((ok) => {
-            if (ok && anchor && active && reqSeq === copyPillSeq) showCopyPill(anchor)
+            if (reqSeq !== copyPillSeq) return
+            if (!ok) {
+              clearCopyPill()
+              return
+            }
+            if (anchor && active) showCopyPill(anchor, reqSeq)
           })
         }}
         onsearch={() => searchFor(selection?.text ?? '')}

@@ -112,7 +112,6 @@
   let winW = $state(innerWidth)
   let winH = $state(innerHeight)
   let copied = $state(false)
-  let copyMinWidth = $state<number | null>(null)
   let copyGen = 0
   const copyTimer = createTransientTimer()
 
@@ -120,21 +119,19 @@
     copyGen += 1
     copyTimer.cancel()
     copied = false
-    copyMinWidth = null
   }
 
-  async function handleCopy(e: MouseEvent & { currentTarget: HTMLButtonElement }) {
-    const measured = e.currentTarget.getBoundingClientRect().width
+  async function handleCopy() {
     const gen = ++copyGen
     const ok = await oncopy(copyText)
-    if (gen !== copyGen || ok === false) return
-    if (copyMinWidth === null) copyMinWidth = measured
+    if (gen !== copyGen) return
+    if (ok === false) {
+      resetCopyFeedback()
+      return
+    }
     copied = true
     copyTimer.schedule(COPY_MORPH_MS, () => {
-      if (gen === copyGen) {
-        copied = false
-        copyMinWidth = null
-      }
+      if (gen === copyGen) copied = false
     })
   }
 
@@ -197,6 +194,7 @@
   $effect(() => {
     void shown
     void result
+    void view
     resetCopyFeedback()
   })
   onDestroy(resetCopyFeedback)
@@ -464,15 +462,15 @@
           type="button"
           class="copy-btn"
           class:copied
-          style:min-width={copyMinWidth !== null ? `${copyMinWidth}px` : undefined}
           aria-label={t.lens.copyExplanation}
           onclick={handleCopy}
         >
-          {#if copied}
+          <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}
+            >{t.lens.copyExplanation}</span
+          >
+          <span class="copy-slot" class:hidden={!copied} aria-hidden={!copied || undefined}>
             <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
-          {:else}
-            {t.lens.copyExplanation}
-          {/if}
+          </span>
         </button>
         {#if result.details?.length}
           <button
@@ -827,11 +825,21 @@
     background: var(--hover-wash);
   }
   .footer .copy-btn {
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
+    box-sizing: border-box;
+  }
+  .footer .copy-slot {
+    grid-area: 1 / 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    box-sizing: border-box;
+    white-space: nowrap;
+  }
+  .footer .copy-slot.hidden {
+    visibility: hidden;
   }
   .footer .copy-btn.copied {
     color: var(--accent);

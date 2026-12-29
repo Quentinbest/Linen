@@ -56,7 +56,11 @@
   async function handleCopy() {
     const gen = ++copyGen
     const ok = await oncopy()
-    if (gen !== copyGen || ok === false) return
+    if (gen !== copyGen) return
+    if (ok === false) {
+      resetCopyFeedback()
+      return
+    }
     copied = true
     copyTimer.schedule(COPY_MORPH_MS, () => {
       if (gen === copyGen) copied = false
