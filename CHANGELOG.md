@@ -2,6 +2,14 @@
 
 Every Linen release, newest first. Each entry is the summary that goes into the release's notes on GitHub; the release workflow copies it from here (see `.github/workflows/release.yml`).
 
+## v0.9.0 — 2026-12-29
+
+Linen 0.9.0 adds visual copy confirmation across every reader copy button and promotes the `v0.9.0-rc` release verification and Homebrew updates to a stable release.
+
+- **Visual copy confirmation:** Clicking **Copy** on the selection bar now closes the bar immediately and shows a brief **Copied** pill anchored where the button was. Clicking **Copy explanation** in Reading Lens, **Copy** in a footnote peek, or **Copy note** on a margin note card confirms the copy in place with a check mark and no horizontal layout shift across all five UI languages.
+- **Verification and release readiness:** Includes the unattended EPUB corpus smoke runner (`scripts/corpus-smoke.sh`), the `v1.*` fail-closed Apple Developer ID release gate, and automatic Homebrew tap notification on stable releases.
+- **Signing note:** This release is ad-hoc signed with Ed25519-signed updater archives (`v1.0.0` remains gated on Apple Developer ID signing and notarization). On first launch, allow Linen in **System Settings › Privacy & Security** or install with Homebrew `--no-quarantine`.
+
 ## v0.9.0-rc — 2026-12-29
 
 Linen 0.9.0-rc is the pre-1.0 release candidate for external macOS reader trials. It includes every reader, library, backup, security, and Homebrew documentation update from `v0.8.0` and `v0.8.1`, plus the `v1.0.0` release verification gates.
