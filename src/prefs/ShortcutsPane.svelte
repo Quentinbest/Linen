@@ -125,9 +125,9 @@
         {#each g.items as d (d.id)}
           <li data-command={d.id} class:recording={recording === d.id}>
             <span class="title">{d.title}</span>
-            <span class="keys" aria-live={recording === d.id ? 'polite' : undefined}
-              >{recording === d.id ? t.shortcuts.typeNow : label(d)}</span
-            >
+            <span class="keys" aria-live={recording === d.id ? 'polite' : undefined}>
+              {recording === d.id ? t.shortcuts.typeNow : label(d)}
+            </span>
             <span class="actions">
               <button
                 type="button"
@@ -136,23 +136,29 @@
                 onclick={() => {
                   recording = recording === d.id ? null : d.id
                   status = ''
-                }}>{recording === d.id ? t.shortcuts.cancel : t.shortcuts.change}</button
+                }}
               >
+                {recording === d.id ? t.shortcuts.cancel : t.shortcuts.change}
+              </button>
               {#if effectiveChords(d, overrides).length && recording !== d.id}
                 <button
                   type="button"
                   class="btn small plain"
                   aria-label={t.shortcuts.removeFor(d.title)}
-                  onclick={() => void save(unassign(overrides, d.id))}>{t.shortcuts.remove}</button
+                  onclick={() => void save(unassign(overrides, d.id))}
                 >
+                  {t.shortcuts.remove}
+                </button>
               {/if}
               {#if d.id in overrides && recording !== d.id}
                 <button
                   type="button"
                   class="btn small plain"
                   aria-label={t.shortcuts.resetFor(d.title)}
-                  onclick={() => void save(reset(overrides, d.id))}>{t.shortcuts.reset}</button
+                  onclick={() => void save(reset(overrides, d.id))}
                 >
+                  {t.shortcuts.reset}
+                </button>
               {/if}
             </span>
           </li>
@@ -169,8 +175,10 @@
       onclick={() => {
         status = ''
         void save({})
-      }}>{t.shortcuts.resetAll}</button
+      }}
     >
+      {t.shortcuts.resetAll}
+    </button>
   </div>
 </div>
 

@@ -105,8 +105,10 @@
             type="button"
             class="restore"
             disabled={restoring}
-            onclick={() => void restorePrevious()}>{t.info.restorePrevious}</button
+            onclick={() => void restorePrevious()}
           >
+            {t.info.restorePrevious}
+          </button>
         {/if}
         <button type="button" class="done" onclick={onclose}>{t.info.done}</button>
       </div>

@@ -202,8 +202,10 @@
         class="btn sort"
         aria-label={t.library.sortBy(t.library.sorts[sort])}
         aria-haspopup="menu"
-        onclick={sortMenu}>{t.library.sorts[sort]}<Icon name="chevron-down" size={14} /></button
+        onclick={sortMenu}
       >
+        {t.library.sorts[sort]}<Icon name="chevron-down" size={14} />
+      </button>
       <div class="views" role="radiogroup" aria-label={t.library.view}>
         {#each [['grid', t.library.viewGrid], ['list', t.library.viewList]] as const as [v, label] (v)}
           <button
@@ -213,13 +215,15 @@
             aria-checked={view === v}
             aria-label={label}
             title={label}
-            onclick={() => setView(v)}><Icon name={v} size={16} /></button
+            onclick={() => setView(v)}
           >
+            <Icon name={v} size={16} />
+          </button>
         {/each}
       </div>
-      <button type="button" class="btn" onclick={onopen}
-        ><Icon name="plus" size={16} />{t.library.open}</button
-      >
+      <button type="button" class="btn" onclick={onopen}>
+        <Icon name="plus" size={16} />{t.library.open}
+      </button>
     </header>
 
     {#if current && !query}
@@ -243,21 +247,23 @@
                 <div class="bar" style:width="200px">
                   <i style:width="{percent(current)}%"></i>
                 </div>
-                <span
-                  >{[current.chapter_label, t.library.percent(current.fraction ?? 0)]
+                <span>
+                  {[current.chapter_label, t.library.percent(current.fraction ?? 0)]
                     .filter(Boolean)
-                    .join(' · ')}</span
-                >
+                    .join(' · ')}
+                </span>
               </div>
               <div class="resume-row">
                 <button
                   type="button"
                   class="resume"
-                  onclick={(e) => void open(current, e.currentTarget)}>{t.library.resume}</button
+                  onclick={(e) => void open(current, e.currentTarget)}
                 >
-                {#if current.opened_at}<span class="opened"
-                    >{openedLine(current.opened_at, now)}</span
-                  >{/if}
+                  {t.library.resume}
+                </button>
+                {#if current.opened_at}<span class="opened">
+                    {openedLine(current.opened_at, now)}
+                  </span>{/if}
               </div>
             </div>
           </div>
@@ -331,9 +337,9 @@
                     {/if}
                   </span>
                   {#if view === 'list'}
-                    <span class="when"
-                      >{b.opened_at ? openedAgo(b.opened_at, now) : t.library.neverOpened}</span
-                    >
+                    <span class="when">
+                      {b.opened_at ? openedAgo(b.opened_at, now) : t.library.neverOpened}
+                    </span>
                   {/if}
                 </button>
                 <button
@@ -341,8 +347,10 @@
                   class="more"
                   aria-label={t.library.itemMenu(b.title)}
                   aria-haspopup="menu"
-                  onclick={() => itemMenu(b)}><Icon name="more" size={18} /></button
+                  onclick={() => itemMenu(b)}
                 >
+                  <Icon name="more" size={18} />
+                </button>
               </li>
             {/each}
           </ul>

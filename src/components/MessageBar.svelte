@@ -46,8 +46,10 @@
         type="button"
         class="dismiss"
         aria-label={t.messages.dismiss}
-        onclick={() => queue.dismiss(m.id)}>×</button
+        onclick={() => queue.dismiss(m.id)}
       >
+        ×
+      </button>
     {/if}
   </div>
 {/if}

@@ -28,12 +28,12 @@
       {/if}
       <p class="note">{t.extAccess.hostNote}</p>
       <div class="buttons">
-        <button type="button" class="btn" onclick={() => onanswer(false)}
-          >{t.extAccess.dontAllow}</button
-        >
-        <button type="button" class="btn primary" onclick={() => onanswer(true)}
-          >{t.extAccess.allow}</button
-        >
+        <button type="button" class="btn" onclick={() => onanswer(false)}>
+          {t.extAccess.dontAllow}
+        </button>
+        <button type="button" class="btn primary" onclick={() => onanswer(true)}>
+          {t.extAccess.allow}
+        </button>
       </div>
     </div>
   {/if}

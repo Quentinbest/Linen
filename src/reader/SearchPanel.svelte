@@ -93,8 +93,10 @@
           search.setQuery('')
           search.run()
           input?.focus()
-        }}><Icon name="close" size={14} /></button
+        }}
       >
+        <Icon name="close" size={14} />
+      </button>
     {/if}
   </div>
 
@@ -105,16 +107,18 @@
       class="opt"
       aria-pressed={search.wholeWord}
       onclick={() => search.setOptions({ wholeWord: !search.wholeWord })}
-      >{t.search.wholeWords}</button
     >
+      {t.search.wholeWords}
+    </button>
     <button
       type="button"
       class="opt mono"
       aria-pressed={search.regex}
       title={t.search.regex}
       onclick={() => search.setOptions({ regex: !search.regex })}
-      >.*<span class="visually-hidden">{t.search.regex}</span></button
     >
+      .*<span class="visually-hidden">{t.search.regex}</span>
+    </button>
   </div>
 
   {#if search.query.trim()}
@@ -147,8 +151,9 @@
         <button type="button" class="head" aria-expanded={open} onclick={() => toggle(group.index)}>
           <span class="chevron" class:open><Icon name="chevron" size={12} /></span>
           <span class="label" {lang}>{chapterLabel(group.index)}</span>
-          {#if group.index === currentSection}<span class="here">{t.navigator.youAreHere}</span
-            >{/if}
+          {#if group.index === currentSection}<span class="here">
+              {t.navigator.youAreHere}
+            </span>{/if}
           <span class="n">{group.matches.length}</span>
         </button>
         {#if open}
@@ -172,9 +177,9 @@
             {/each}
           </ul>
           {#if group.matches.length > limit}
-            <button type="button" class="more" onclick={() => showAll.add(group.index)}
-              >{t.search.showAll(group.matches.length)}</button
-            >
+            <button type="button" class="more" onclick={() => showAll.add(group.index)}>
+              {t.search.showAll(group.matches.length)}
+            </button>
           {/if}
         {/if}
       </section>

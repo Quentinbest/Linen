@@ -331,10 +331,11 @@
                 peek?.querySelector<HTMLElement>('.menu [aria-checked="true"]')?.focus(),
               )
           }}
-          >{currentLabel}<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"
-            ><path d="M6 9l6 6 6-6" /></svg
-          ></button
         >
+          {currentLabel}<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </button>
       {/if}
       {#if label && shown.kind !== 'pending' && shown.kind !== 'error' && result?.status !== 'notice'}
         <span class="meta label" data-source-label>{label}</span>
@@ -345,9 +346,9 @@
       {#if shown.kind === 'pending'}
         {#if context}
           <p class="quote" lang={wordLang}>
-            {context.sentence.slice(0, context.selection.start)}<span class="selected"
-              >{context.sentence.slice(context.selection.start, context.selection.end)}</span
-            >{context.sentence.slice(context.selection.end)}
+            {context.sentence.slice(0, context.selection.start)}<span class="selected">
+              {context.sentence.slice(context.selection.start, context.selection.end)}
+            </span>{context.sentence.slice(context.selection.end)}
           </p>
         {/if}
         <p class="asking"><span class="progress" aria-hidden="true"></span>{t.lens.asking(name)}</p>
@@ -387,9 +388,9 @@
         <div class="notice" data-notice>
           <p class="notice-title">{result.notice.title}</p>
           <p class="notice-text">
-            {#each noticeParts(result.notice.text, result.notice.host) as part, i (i)}{#if part === result.notice.host}<strong
-                  >{part}</strong
-                >{:else}{part}{/if}{/each}
+            {#each noticeParts(result.notice.text, result.notice.host) as part, i (i)}{#if part === result.notice.host}<strong>
+                  {part}
+                </strong>{:else}{part}{/if}{/each}
           </p>
         </div>
       {:else if result}
@@ -425,8 +426,10 @@
             onclick={() => {
               frameLoads = 0
               frameKey += 1
-            }}>{t.lens.back}</button
+            }}
           >
+            {t.lens.back}
+          </button>
         {/if}
         {#if onexplain}
           <button type="button" onclick={onexplain}>{t.lens.inContext(explainTitle ?? '')}</button>
@@ -446,9 +449,9 @@
         {:else if !['unauthorized', 'keychain', 'not_configured'].includes(shown.error)}
           <button type="button" onclick={onretry}>{t.lens.tryAgain}</button>
         {:else if onoptions}
-          <button type="button" data-open-options onclick={onoptions}
-            >{t.extAccess.openOptions}</button
-          >
+          <button type="button" data-open-options onclick={onoptions}>
+            {t.extAccess.openOptions}
+          </button>
         {/if}
       {:else if result && view === 'sent'}
         <button type="button" onclick={() => (view = 'main')}>{t.lens.back}</button>
@@ -465,9 +468,9 @@
           aria-label={t.lens.copyExplanation}
           onclick={handleCopy}
         >
-          <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}
-            >{t.lens.copyExplanation}</span
-          >
+          <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}>
+            {t.lens.copyExplanation}
+          </span>
           <span class="copy-slot" class:hidden={!copied} aria-hidden={!copied || undefined}>
             <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
           </span>
@@ -477,13 +480,14 @@
             type="button"
             aria-expanded={view === 'more'}
             onclick={() => (view = view === 'more' ? 'main' : 'more')}
-            >{view === 'more' ? t.lens.less : t.lens.more}</button
           >
+            {view === 'more' ? t.lens.less : t.lens.more}
+          </button>
         {/if}
         {#if result.sent}
-          <button type="button" class="link sent-link" onclick={() => (view = 'sent')}
-            >{t.lens.whatWasSent}</button
-          >
+          <button type="button" class="link sent-link" onclick={() => (view = 'sent')}>
+            {t.lens.whatWasSent}
+          </button>
         {/if}
       {/if}
     </div>
@@ -511,9 +515,9 @@
             if (!item.checked) onprovider(item.key)
           }}
         >
-          <svg class="check" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"
-            >{#if item.checked}<path d="M5 12.5l4.5 4.5L19 7.5" />{/if}</svg
-          >{item.label}
+          <svg class="check" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            {#if item.checked}<path d="M5 12.5l4.5 4.5L19 7.5" />{/if}
+          </svg>{item.label}
         </button>
       {/each}
       {#if menuOptions.length}
