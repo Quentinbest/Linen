@@ -90,14 +90,15 @@
     <Icon name="close" size={16} />
   </button>
   <div class="zoom">
-    <button type="button" class="icon" aria-label={t.image.zoomOut} onclick={() => step(-1)}
-      >−</button
-    >
-    <button type="button" class="fit" onclick={() => (zoom = 1)}
-      >{zoom === 1 ? t.image.fit : t.reader.zoomLevel(zoom)}</button
-    >
-    <button type="button" class="icon" aria-label={t.image.zoomIn} onclick={() => step(1)}>+</button
-    >
+    <button type="button" class="icon" aria-label={t.image.zoomOut} onclick={() => step(-1)}>
+      −
+    </button>
+    <button type="button" class="fit" onclick={() => (zoom = 1)}>
+      {zoom === 1 ? t.image.fit : t.reader.zoomLevel(zoom)}
+    </button>
+    <button type="button" class="icon" aria-label={t.image.zoomIn} onclick={() => step(1)}>
+      +
+    </button>
   </div>
 </div>
 

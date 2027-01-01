@@ -2702,8 +2702,10 @@
         stroke-width="1.4"
         stroke-linecap="round"
         stroke-linejoin="round"
-        aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg
+        aria-hidden="true"
       >
+        <path d="M15 5l-7 7 7 7" />
+      </svg>
     </button>
     <button
       class="margin right"
@@ -2725,8 +2727,10 @@
         stroke-width="1.4"
         stroke-linecap="round"
         stroke-linejoin="round"
-        aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg
+        aria-hidden="true"
       >
+        <path d="M9 5l7 7-7 7" />
+      </svg>
     </button>
 
     {#if readingMode === 'scroll'}
@@ -2915,8 +2919,9 @@
     {#if zoomChipShown}
       <div class="zoom-chip" role="status">
         <span>{t.reader.zoomLevel(zoom)}</span>
-        <button type="button" onclick={() => setZoom(1)}>{t.reader.zoomFit}<Kbd keys="⌘0" /></button
-        >
+        <button type="button" onclick={() => setZoom(1)}>
+          {t.reader.zoomFit}<Kbd keys="⌘0" />
+        </button>
       </div>
     {/if}
     {#if chromeVisible}
@@ -2935,8 +2940,9 @@
         </button>
         <div class="title" aria-live="off" style:--title-inset="{titleInset}px">
           <!-- S9: bars the pointer revealed name the book only. -->
-          <span class="book" lang={book.language ?? undefined}>{book.title}</span
-          >{#if location?.chapterLabel && !lanes.chromePeek}&nbsp;·
+          <span class="book" lang={book.language ?? undefined}>
+            {book.title}
+          </span>{#if location?.chapterLabel && !lanes.chromePeek}&nbsp;·
             {location.chapterLabel}{/if}
         </div>
         <!-- Screen 03: Search · Notes · Aa · ⋯ -->
@@ -2960,8 +2966,10 @@
             aria-label={t.aa.button}
             aria-haspopup="dialog"
             aria-expanded={aaOpen}
-            onclick={openAa}>Aa</button
+            onclick={openAa}
           >
+            Aa
+          </button>
           <button
             type="button"
             class="tool more-button"
@@ -3030,15 +3038,15 @@
               aria-expanded={gotoOpen}
               onclick={(e) => openGoTo(e.currentTarget.getBoundingClientRect())}
             >
-              <span class="rest"
-                >{[
+              <span class="rest">
+                {[
                   progressText,
                   // G12: a fixed-layout book's real pages, here now that the location line is gone.
                   location?.fixedPages?.length ? locationText : locationText.split(' · ')[1],
                 ]
                   .filter(Boolean)
-                  .join(' · ')}</span
-              >
+                  .join(' · ')}
+              </span>
               <span class="hint">{progressText} · {t.goto.open} ⌘J</span>
             </button>
           </div>

@@ -244,12 +244,12 @@
   }}
 >
   {#if mode === 'attach'}
-    <button type="button" class="action strong" onclick={onattach}
-      >{t.annotations.attachHere}</button
-    >
-    <button type="button" class="action" tabindex="-1" onclick={oncancel}
-      >{t.annotations.cancel}</button
-    >
+    <button type="button" class="action strong" onclick={onattach}>
+      {t.annotations.attachHere}
+    </button>
+    <button type="button" class="action" tabindex="-1" onclick={oncancel}>
+      {t.annotations.cancel}
+    </button>
   {:else}
     {#each COLORS as c, i (c)}
       {@const name =
@@ -365,8 +365,10 @@
             requestAnimationFrame(() =>
               bar?.querySelector<HTMLButtonElement>('.ext-menu button:not(:disabled)')?.focus(),
             )
-        }}><Icon name="more" size={18} /></button
+        }}
       >
+        <Icon name="more" size={18} />
+      </button>
       {#if menuOpen}
         <div class="ext-menu" class:up={below} role="menu" aria-label={t.extensions.more}>
           {#each menuLookups as l (l.key)}
@@ -380,10 +382,11 @@
                 menuOpen = false
                 onlookupwith?.(l.key)
               }}
-              ><span>{l.title}</span>{#if stuck(l.status)}<span class="stuck"
-                  >{t.extensions.notResponding}</span
-                >{/if}</button
             >
+              <span>{l.title}</span>{#if stuck(l.status)}<span class="stuck">
+                  {t.extensions.notResponding}
+                </span>{/if}
+            </button>
             {#if restartAfter.has(`l:${l.key}`)}
               <button
                 type="button"
@@ -392,8 +395,10 @@
                 onclick={() => {
                   menuOpen = false
                   onrestart?.(l.extId)
-                }}>{t.extensions.restartNamed(l.name)}</button
+                }}
               >
+                {t.extensions.restartNamed(l.name)}
+              </button>
             {/if}
           {/each}
           {#if menuLookups.length && menuActions.length}
@@ -409,10 +414,11 @@
                 menuOpen = false
                 onextension?.(a)
               }}
-              ><span>{a.title}</span>{#if stuck(a.status)}<span class="stuck"
-                  >{t.extensions.notResponding}</span
-                >{/if}</button
             >
+              <span>{a.title}</span>{#if stuck(a.status)}<span class="stuck">
+                  {t.extensions.notResponding}
+                </span>{/if}
+            </button>
             {#if restartAfter.has(`a:${a.extId}/${a.command}`)}
               <button
                 type="button"
@@ -421,8 +427,10 @@
                 onclick={() => {
                   menuOpen = false
                   onrestart?.(a.extId)
-                }}>{t.extensions.restartNamed(a.name)}</button
+                }}
               >
+                {t.extensions.restartNamed(a.name)}
+              </button>
             {/if}
           {/each}
           <span class="sep" aria-hidden="true"></span>
@@ -433,8 +441,10 @@
             onclick={() => {
               menuOpen = false
               onmanage?.()
-            }}>{t.extensions.manage}</button
+            }}
           >
+            {t.extensions.manage}
+          </button>
         </div>
       {/if}
     {/if}

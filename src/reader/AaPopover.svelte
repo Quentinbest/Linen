@@ -158,8 +158,10 @@
             class="step small"
             aria-label={t.commands['text.smaller']}
             disabled={step === 0 && fontPx <= TEXT_SIZES[0]}
-            onclick={() => onfont(TEXT_SIZES[Math.max(0, step - 1)])}>A</button
+            onclick={() => onfont(TEXT_SIZES[Math.max(0, step - 1)])}
           >
+            A
+          </button>
           <input
             id="aa-size"
             type="range"
@@ -176,8 +178,10 @@
             class="step large"
             aria-label={t.commands['text.larger']}
             disabled={step === TEXT_SIZES.length - 1}
-            onclick={() => onfont(TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, step + 1)])}>A</button
+            onclick={() => onfont(TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, step + 1)])}
           >
+            A
+          </button>
         </div>
       </div>
     {/if}
@@ -220,8 +224,10 @@
               role="radio"
               aria-checked={spacing === s.value}
               tabindex={spacing === s.value ? 0 : -1}
-              onclick={() => onspacing(s.value)}>{s.label}</button
+              onclick={() => onspacing(s.value)}
             >
+              {s.label}
+            </button>
           {/each}
         </div>
       </div>
@@ -242,8 +248,10 @@
               title={f.title}
               aria-checked={font === f.value}
               tabindex={font === f.value ? 0 : -1}
-              onclick={() => onfontchoice(f.value)}>{f.label}</button
+              onclick={() => onfontchoice(f.value)}
             >
+              {f.label}
+            </button>
           {/each}
         </div>
       </div>
@@ -262,8 +270,10 @@
               role="radio"
               aria-checked={width === w.value}
               tabindex={width === w.value ? 0 : -1}
-              onclick={() => onwidth(w.value)}>{w.label}</button
+              onclick={() => onwidth(w.value)}
             >
+              {w.label}
+            </button>
           {/each}
         </div>
       </div>
@@ -282,8 +292,10 @@
               role="radio"
               aria-checked={layout === l.value}
               tabindex={layout === l.value ? 0 : -1}
-              onclick={() => onlayout(l.value)}>{l.label}</button
+              onclick={() => onlayout(l.value)}
             >
+              {l.label}
+            </button>
           {/each}
         </div>
         {#if codeHeavy && layout === 'pages'}

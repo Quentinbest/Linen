@@ -265,8 +265,10 @@
             aria-controls="prefs-pane"
             tabindex={section === s ? 0 : -1}
             onclick={() => (section = s)}
-            onkeydown={(e) => onkeydown(e, i)}>{t.prefs.sections[s]}</button
+            onkeydown={(e) => onkeydown(e, i)}
           >
+            {t.prefs.sections[s]}
+          </button>
         </li>
       {/each}
     </ul>
@@ -296,9 +298,9 @@
           {#if languagePending}
             <p class="help" role="status">{t.prefs.languageRestart}</p>
             <div>
-              <button type="button" class="btn" onclick={() => void ipc.appRestart()}
-                >{t.prefs.restartNow}</button
-              >
+              <button type="button" class="btn" onclick={() => void ipc.appRestart()}>
+                {t.prefs.restartNow}
+              </button>
             </div>
           {/if}
         </div>
@@ -314,8 +316,10 @@
             type="button"
             class="btn"
             disabled={updateChecking}
-            onclick={() => void checkForUpdates()}>{t.prefs.checkForUpdates}</button
+            onclick={() => void checkForUpdates()}
           >
+            {t.prefs.checkForUpdates}
+          </button>
         </div>
         {#if updateChecking}
           <p class="help" role="status">{t.prefs.checkingForUpdates}</p>
@@ -329,15 +333,16 @@
               type="button"
               class="btn"
               onclick={() => void ipc.openReleasePage(availableVersion).catch(() => {})}
-              >{t.update.download}</button
             >
+              {t.update.download}
+            </button>
           </div>
         {:else if updateStatus?.status === 'installed'}
           <p class="status" role="status">{t.prefs.updateInstalled(updateStatus.version)}</p>
           <div>
-            <button type="button" class="btn" onclick={() => void ipc.appRestart()}
-              >{t.update.restart}</button
-            >
+            <button type="button" class="btn" onclick={() => void ipc.appRestart()}>
+              {t.update.restart}
+            </button>
           </div>
         {:else if updateStatus?.status === 'unavailable'}
           <p class="help" role="status">
@@ -359,9 +364,9 @@
           }}
         >
           {#each TEXT_SIZES as px (px)}<option value={String(px)}>{t.aa.px(px)}</option>{/each}
-          {#if !TEXT_SIZES.includes(fontPx as never)}<option value={String(fontPx)}
-              >{t.aa.px(fontPx)}</option
-            >{/if}
+          {#if !TEXT_SIZES.includes(fontPx as never)}<option value={String(fontPx)}>
+              {t.aa.px(fontPx)}
+            </option>{/if}
         </select>
       </div>
       {@render radios(spacings, spacing, (v) => {
@@ -397,9 +402,9 @@
         <code class="path">{folder}</code>
         <p class="help">{t.prefs.folderHelp}</p>
         <div>
-          <button type="button" class="btn" onclick={() => void ipc.libraryFolderShow()}
-            >{t.prefs.showFolder}</button
-          >
+          <button type="button" class="btn" onclick={() => void ipc.libraryFolderShow()}>
+            {t.prefs.showFolder}
+          </button>
         </div>
       </div>
       <div class="field">
@@ -409,23 +414,27 @@
             type="button"
             class="btn"
             disabled={backupBusy}
-            onclick={() => void createBackup()}>{t.prefs.backupCreate}</button
+            onclick={() => void createBackup()}
           >
+            {t.prefs.backupCreate}
+          </button>
           <button
             type="button"
             class="btn"
             disabled={backupBusy}
-            onclick={() => void pickRestoreBackup()}>{t.prefs.backupRestore}</button
+            onclick={() => void pickRestoreBackup()}
           >
+            {t.prefs.backupRestore}
+          </button>
         </div>
         <p class="help">{t.prefs.backupHelp}</p>
         {#if backupStatus}<p class="status" role="status">{backupStatus}</p>{/if}
       </div>
       <div class="field">
         <div>
-          <button type="button" class="btn" onclick={() => void exportAll()}
-            >{t.prefs.exportAll}</button
-          >
+          <button type="button" class="btn" onclick={() => void exportAll()}>
+            {t.prefs.exportAll}
+          </button>
         </div>
         <p class="help">{t.prefs.exportHelp}</p>
         {#if status}<p class="status" role="status">{status}</p>{/if}
@@ -442,9 +451,9 @@
         bind:checked={singleKeys}
       />
       <div>
-        <button type="button" class="btn" onclick={() => void emit('show-shortcuts')}
-          >{t.prefs.showShortcuts}</button
-        >
+        <button type="button" class="btn" onclick={() => void emit('show-shortcuts')}>
+          {t.prefs.showShortcuts}
+        </button>
       </div>
       <ShortcutsPane {source} />
     {:else}
@@ -478,9 +487,9 @@
       </div>
       {#if crashLog}
         <div>
-          <button type="button" class="btn" onclick={() => void ipc.crashLogShow().catch(() => {})}
-            >{t.prefs.showCrashLog}</button
-          >
+          <button type="button" class="btn" onclick={() => void ipc.crashLogShow().catch(() => {})}>
+            {t.prefs.showCrashLog}
+          </button>
         </div>
       {/if}
     {/if}
@@ -499,12 +508,12 @@
       <p>{t.prefs.restoreConfirmBody}</p>
       <code class="path">{restoreCandidate}</code>
       <div class="buttons">
-        <button type="button" class="btn" onclick={() => (restoreCandidate = null)}
-          >{t.prefs.restoreCancel}</button
-        >
-        <button type="button" class="btn primary" onclick={() => void confirmRestore()}
-          >{t.prefs.restoreConfirm}</button
-        >
+        <button type="button" class="btn" onclick={() => (restoreCandidate = null)}>
+          {t.prefs.restoreCancel}
+        </button>
+        <button type="button" class="btn primary" onclick={() => void confirmRestore()}>
+          {t.prefs.restoreConfirm}
+        </button>
       </div>
     </div>
   {/if}
@@ -519,9 +528,9 @@
     <span class="label">{group.label}</span>
     <div class="seg">
       {#each group.options as [v, label] (v)}
-        <button type="button" role="radio" aria-checked={value === v} onclick={() => set(v)}
-          >{label}</button
-        >
+        <button type="button" role="radio" aria-checked={value === v} onclick={() => set(v)}>
+          {label}
+        </button>
       {/each}
     </div>
   </div>

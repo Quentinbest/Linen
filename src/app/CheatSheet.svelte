@@ -33,9 +33,9 @@
               <div class="row">
                 <dt>{row.label}</dt>
                 <dd>
-                  {#each row.keys as key, i (key)}{#if i}<span class="or">·</span>{/if}<kbd
-                      >{key}</kbd
-                    >{/each}
+                  {#each row.keys as key, i (key)}{#if i}<span class="or">·</span>{/if}<kbd>
+                      {key}
+                    </kbd>{/each}
                 </dd>
               </div>
             {/each}

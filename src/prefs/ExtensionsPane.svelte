@@ -321,8 +321,10 @@
       aria-controls="ext-panel-installed"
       tabindex={tab === 'installed' ? 0 : -1}
       onkeydown={onTabKeydown}
-      onclick={() => selectTab('installed')}>{t.extSettings.catalog.tabInstalled}</button
+      onclick={() => selectTab('installed')}
     >
+      {t.extSettings.catalog.tabInstalled}
+    </button>
     <button
       bind:this={browseTabEl}
       id="ext-tab-browse"
@@ -333,8 +335,10 @@
       aria-controls="ext-panel-browse"
       tabindex={tab === 'browse' ? 0 : -1}
       onkeydown={onTabKeydown}
-      onclick={() => selectTab('browse')}>{t.extSettings.catalog.tabBrowse}</button
+      onclick={() => selectTab('browse')}
     >
+      {t.extSettings.catalog.tabBrowse}
+    </button>
   </div>
 </div>
 {#if safeMode}<p class="banner" role="status">{t.extSettings.safeMode}</p>{/if}
@@ -356,11 +360,11 @@
           <div class="body">
             <div class="title-row">
               <span class="name" translate="no">{m.name}</span>
-              <span class="meta"
-                >{[kind(x), m.version, x.enabled ? null : t.extSettings.off]
+              <span class="meta">
+                {[kind(x), m.version, x.enabled ? null : t.extSettings.off]
                   .filter(Boolean)
-                  .join(' · ')}</span
-              >
+                  .join(' · ')}
+              </span>
               <span class="grow"></span>
               <button
                 type="button"
@@ -369,27 +373,29 @@
                 aria-checked={x.enabled}
                 aria-label={t.extSettings.enabled(m.name)}
                 disabled={!!x.incompatible}
-                onclick={() => void setEnabled(x, !x.enabled)}><span class="thumb"></span></button
+                onclick={() => void setEnabled(x, !x.enabled)}
               >
+                <span class="thumb"></span>
+              </button>
             </div>
             {#if m.description}<p class="description" translate="no">{m.description}</p>{/if}
             {#if themeOnly}
               <p class="chips">
-                <span class="label">{t.extSettings.adds}</span><span class="chip"
-                  >{t.extSettings.themesAdded(1)}</span
-                >
-                <span class="label">{t.extSettings.can}</span><span class="plain"
-                  >{t.extSettings.nothing}</span
-                >
+                <span class="label">{t.extSettings.adds}</span><span class="chip">
+                  {t.extSettings.themesAdded(1)}
+                </span>
+                <span class="label">{t.extSettings.can}</span><span class="plain">
+                  {t.extSettings.nothing}
+                </span>
               </p>
             {:else}
               <p class="chips">
                 <span class="label">{t.extSettings.canAccess}</span>
                 {#each m.permissions as p (p)}
                   {@const l = permissionLabel(p)}
-                  <span class="chip" class:warn={l.warn || l.network}
-                    >{#if l.network}<Icon name="globe" size={12} />{/if}{l.label}</span
-                  >
+                  <span class="chip" class:warn={l.warn || l.network}>
+                    {#if l.network}<Icon name="globe" size={12} />{/if}{l.label}
+                  </span>
                 {:else}
                   <span class="plain">{t.extSettings.noAccess}</span>
                 {/each}
@@ -406,8 +412,10 @@
                       type="button"
                       class="link"
                       aria-label={t.extAccess.removeHost(host)}
-                      onclick={() => void revoke(x, host)}>{t.extAccess.remove}</button
+                      onclick={() => void revoke(x, host)}
                     >
+                      {t.extAccess.remove}
+                    </button>
                   {/each}
                 </p>
               {/if}
@@ -425,42 +433,44 @@
             {:else if x.suspended || recentFailures(x)}
               <div class="failure" role="status">
                 <Icon name="warning" size={14} />
-                <span class="grow"
-                  >{x.suspended
+                <span class="grow">
+                  {x.suspended
                     ? t.extSettings.suspended
-                    : t.extSettings.failures(recentFailures(x))}</span
-                >
-                <button type="button" class="btn small" onclick={() => void restart(x)}
-                  >{t.extSettings.restart}</button
-                >
-                <button type="button" class="btn small" onclick={() => void setEnabled(x, false)}
-                  >{t.extSettings.disable}</button
-                >
+                    : t.extSettings.failures(recentFailures(x))}
+                </span>
+                <button type="button" class="btn small" onclick={() => void restart(x)}>
+                  {t.extSettings.restart}
+                </button>
+                <button type="button" class="btn small" onclick={() => void setEnabled(x, false)}>
+                  {t.extSettings.disable}
+                </button>
               </div>
             {/if}
             {#if !x.builtin || m.contributes.commands.length || m.contributes.options}
               <p class="actions">
                 {#if m.contributes.commands.length}
-                  <label class="pin"
-                    ><input
+                  <label class="pin">
+                    <input
                       type="checkbox"
                       checked={pinned.includes(m.id)}
                       onchange={() => void togglePin(x)}
-                    />{t.extSettings.pin}</label
-                  >
+                    />{t.extSettings.pin}
+                  </label>
                 {/if}
                 {#if m.contributes.options && x.enabled && !x.incompatible}
                   <button
                     type="button"
                     class="link"
                     data-options-button
-                    onclick={() => (optionsFor = x)}>{t.extAccess.options}</button
+                    onclick={() => (optionsFor = x)}
                   >
+                    {t.extAccess.options}
+                  </button>
                 {/if}
                 {#if !x.builtin}
-                  <button type="button" class="link" onclick={() => (removing = x)}
-                    >{t.extSettings.remove}</button
-                  >
+                  <button type="button" class="link" onclick={() => (removing = x)}>
+                    {t.extSettings.remove}
+                  </button>
                 {/if}
               </p>
             {/if}
@@ -470,9 +480,9 @@
     </ul>
 
     <div class="foot">
-      <button type="button" class="btn" onclick={() => void invoke('app_restart_safe')}
-        >{t.extSettings.restartWithout}</button
-      >
+      <button type="button" class="btn" onclick={() => void invoke('app_restart_safe')}>
+        {t.extSettings.restartWithout}
+      </button>
       <span class="help">{t.extSettings.shiftHint}</span>
     </div>
   {:else}
@@ -500,16 +510,20 @@
           class="pill"
           class:active={category === 'all'}
           aria-pressed={category === 'all'}
-          onclick={() => (category = 'all')}>{t.extSettings.catalog.categories.all}</button
+          onclick={() => (category = 'all')}
         >
+          {t.extSettings.catalog.categories.all}
+        </button>
         {#each categoryOrder as cat (cat)}
           <button
             type="button"
             class="pill"
             class:active={category === cat}
             aria-pressed={category === cat}
-            onclick={() => (category = cat)}>{t.extSettings.catalog.categories[cat]}</button
+            onclick={() => (category = cat)}
           >
+            {t.extSettings.catalog.categories[cat]}
+          </button>
         {/each}
       </div>
       <label class="pin">
@@ -526,9 +540,9 @@
       <div class="failure" role="status">
         <Icon name="warning" size={14} />
         <span class="grow">{t.extSettings.catalog.loadFailed} {catalogError}</span>
-        <button type="button" class="btn small" onclick={() => void loadCatalog(true)}
-          >{t.extSettings.catalog.retry}</button
-        >
+        <button type="button" class="btn small" onclick={() => void loadCatalog(true)}>
+          {t.extSettings.catalog.retry}
+        </button>
       </div>
     {/if}
 
@@ -561,23 +575,27 @@
                 {:else if item.state.kind === 'installedCurrent'}
                   <span class="plain">{t.extSettings.catalog.installedBadge}</span>
                 {:else if rs.kind === 'installing'}
-                  <button type="button" class="btn small" disabled
-                    >{t.extSettings.catalog.installing}</button
-                  >
+                  <button type="button" class="btn small" disabled>
+                    {t.extSettings.catalog.installing}
+                  </button>
                 {:else if item.state.kind === 'updateAvailable'}
                   <button
                     type="button"
                     class="btn small primary"
                     disabled={catalogLoading || rs.kind === 'confirming'}
-                    onclick={() => openCatalogConsent(item)}>{t.extSettings.update}</button
+                    onclick={() => openCatalogConsent(item)}
                   >
+                    {t.extSettings.update}
+                  </button>
                 {:else}
                   <button
                     type="button"
                     class="btn small primary"
                     disabled={catalogLoading || rs.kind === 'confirming'}
-                    onclick={() => openCatalogConsent(item)}>{t.extSettings.catalog.get}</button
+                    onclick={() => openCatalogConsent(item)}
                   >
+                    {t.extSettings.catalog.get}
+                  </button>
                 {/if}
               </div>
               <p class="description" translate="no">{e.summary}</p>
@@ -589,17 +607,18 @@
                   <span class="label">{t.extSettings.canAccess}</span>
                   {#each e.permissions as p (p)}
                     {@const l = permissionLabel(p)}
-                    <span class="chip" class:warn={l.warn || l.network}
-                      >{#if l.network}<Icon name="globe" size={12} />{/if}{l.label}</span
-                    >
+                    <span class="chip" class:warn={l.warn || l.network}>
+                      {#if l.network}<Icon name="globe" size={12} />{/if}{l.label}
+                    </span>
                   {/each}
                 </p>
               {/if}
               {#if e.contributesSummary.length}
                 <p class="chips">
                   <span class="label">{t.extSettings.adds}</span>
-                  {#each e.contributesSummary as c (c)}<span class="chip" translate="no">{c}</span
-                    >{/each}
+                  {#each e.contributesSummary as c (c)}<span class="chip" translate="no">
+                      {c}
+                    </span>{/each}
                 </p>
               {/if}
               {#if item.state.kind === 'incompatible'}
@@ -616,8 +635,9 @@
                   type="button"
                   class="link"
                   onclick={() => void invoke('open_external', { url: e.homepage })}
-                  >{t.extSettings.catalog.website}</button
                 >
+                  {t.extSettings.catalog.website}
+                </button>
               </p>
             </div>
           </li>
@@ -672,12 +692,12 @@
         <p>{sheetView.adds.join(' · ')}</p>
       {/if}
       <div class="buttons">
-        <button type="button" class="btn" onclick={closeSheet}
-          >{sheetView.updateFrom ? t.extSettings.keepCurrent : t.extSettings.cancel}</button
-        >
-        <button type="button" class="btn primary" onclick={() => void install()}
-          >{sheetView.updateFrom ? t.extSettings.update : t.extSettings.installButton}</button
-        >
+        <button type="button" class="btn" onclick={closeSheet}>
+          {sheetView.updateFrom ? t.extSettings.keepCurrent : t.extSettings.cancel}
+        </button>
+        <button type="button" class="btn primary" onclick={() => void install()}>
+          {sheetView.updateFrom ? t.extSettings.update : t.extSettings.installButton}
+        </button>
       </div>
     </div>
   {/if}
@@ -694,9 +714,9 @@
       <h2>{t.extSettings.cantInstall(error.name)}</h2>
       <p>{error.reason}</p>
       <div class="buttons">
-        <button type="button" class="btn primary" onclick={() => (error = null)}
-          >{t.extSettings.close}</button
-        >
+        <button type="button" class="btn primary" onclick={() => (error = null)}>
+          {t.extSettings.close}
+        </button>
       </div>
     </div>
   {/if}
@@ -713,15 +733,15 @@
       <h2>{t.extSettings.removeTitle(removing.manifest.name)}</h2>
       <p>{t.extSettings.removeBody}</p>
       <div class="buttons">
-        <button type="button" class="btn" onclick={() => (removing = null)}
-          >{t.extSettings.cancel}</button
-        >
-        <button type="button" class="btn" onclick={() => void remove(false)}
-          >{t.extSettings.keepData}</button
-        >
-        <button type="button" class="btn primary" onclick={() => void remove(true)}
-          >{t.extSettings.deleteData}</button
-        >
+        <button type="button" class="btn" onclick={() => (removing = null)}>
+          {t.extSettings.cancel}
+        </button>
+        <button type="button" class="btn" onclick={() => void remove(false)}>
+          {t.extSettings.keepData}
+        </button>
+        <button type="button" class="btn primary" onclick={() => void remove(true)}>
+          {t.extSettings.deleteData}
+        </button>
       </div>
     </div>
   {/if}

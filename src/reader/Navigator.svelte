@@ -117,8 +117,9 @@
             aria-haspopup="dialog"
             aria-label="{Math.round(fraction * 100)}% · {t.goto.open}"
             onclick={(e) => ongoto(e.currentTarget.getBoundingClientRect())}
-            >{Math.round(fraction * 100)}%</button
           >
+            {Math.round(fraction * 100)}%
+          </button>
         </div>
       </div>
     </div>
@@ -216,9 +217,9 @@
                 >
                   <span class="label" {lang}>{item.label}</span>
                   {#if item.damaged}
-                    <span class="damaged"
-                      ><Icon name="warning" size={14} />{t.navigator.damaged}</span
-                    >
+                    <span class="damaged">
+                      <Icon name="warning" size={14} />{t.navigator.damaged}
+                    </span>
                   {:else if i === current}
                     <span class="here">{t.navigator.youAreHere}</span>
                   {/if}

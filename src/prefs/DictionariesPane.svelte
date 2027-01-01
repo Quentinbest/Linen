@@ -98,15 +98,19 @@
           class="arrow"
           aria-label={t.dictSettings.moveUp(d.title)}
           disabled={i === 0}
-          onclick={() => void move(i, -1)}>↑</button
+          onclick={() => void move(i, -1)}
         >
+          ↑
+        </button>
         <button
           type="button"
           class="arrow"
           aria-label={t.dictSettings.moveDown(d.title)}
           disabled={i === list.length - 1}
-          onclick={() => void move(i, 1)}>↓</button
+          onclick={() => void move(i, 1)}
         >
+          ↓
+        </button>
       </span>
       <span class="what">
         <span class="title">{d.title}</span>
@@ -130,8 +134,10 @@
           onclick={async () => {
             await ipc.dictRemove(d.id)
             await changed()
-          }}>{t.dictSettings.remove}</button
+          }}
         >
+          {t.dictSettings.remove}
+        </button>
       </span>
     </li>
   {/each}
@@ -147,9 +153,9 @@
           aria-label={t.dictSettings.importingNamed(importing)}
         ></span>
       </span>
-      <button type="button" class="btn" onclick={() => void ipc.dictCancelImport()}
-        >{t.dictSettings.cancel}</button
-      >
+      <button type="button" class="btn" onclick={() => void ipc.dictCancelImport()}>
+        {t.dictSettings.cancel}
+      </button>
     </li>
   {/if}
   {#if problem}
@@ -159,17 +165,17 @@
         <span class="title">{problem.name}</span>
         <span class="meta error" role="alert">{problem.text}</span>
       </span>
-      <button type="button" class="btn" onclick={() => (problem = null)}
-        >{t.dictSettings.dismiss}</button
-      >
+      <button type="button" class="btn" onclick={() => (problem = null)}>
+        {t.dictSettings.dismiss}
+      </button>
     </li>
   {/if}
 </ul>
 
 <div class="foot">
-  <button type="button" class="btn" disabled={importing !== null} onclick={() => void add()}
-    >{t.dictSettings.add}</button
-  >
+  <button type="button" class="btn" disabled={importing !== null} onclick={() => void add()}>
+    {t.dictSettings.add}
+  </button>
   <span class="meta">{t.dictSettings.order}</span>
 </div>
 {#if status}<p class="status" role="status">{status}</p>{/if}
