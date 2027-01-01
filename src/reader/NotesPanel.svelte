@@ -123,8 +123,10 @@
       class="pill"
       class:on={only === null}
       aria-pressed={only === null}
-      onclick={() => (only = null)}>{t.annotations.all}</button
+      onclick={() => (only = null)}
     >
+      {t.annotations.all}
+    </button>
     {#each COLORS as c (c)}
       <button
         type="button"
@@ -160,9 +162,9 @@
           aria-current={a.id === current ? 'true' : undefined}
           onclick={() => onchoose(a)}
         >
-          <span class="quote" {lang}
-            ><span class="hl hl-{a.color}">{a.quote.exact.trim()}</span></span
-          >
+          <span class="quote" {lang}>
+            <span class="hl hl-{a.color}">{a.quote.exact.trim()}</span>
+          </span>
           {#if a.note}<span class="note">{a.note}</span>{/if}
           <span class="meta">{meta(a)}</span>
         </button>
@@ -170,24 +172,26 @@
     {/each}
     {#if lost.length}
       <div class="group lost" role="presentation">
-        <Icon name="warning" size={14} />{t.annotations.couldntPlace}<span class="count"
-          >{lost.length}</span
-        >
+        <Icon name="warning" size={14} />{t.annotations.couldntPlace}<span class="count">
+          {lost.length}
+        </span>
       </div>
       {#each lost as a (a.id)}
         <div class="item unplaced" data-annotation={a.id}>
           <span class="quote dashed" {lang}>{a.quote.exact.trim()}</span>
           {#if a.note}<span class="note">{a.note}</span>{/if}
-          <span class="meta"
-            >{t.annotations.changedReason}
+          <span class="meta">
+            {t.annotations.changedReason}
             <button
               type="button"
               class="reattach"
               data-row
               {onkeydown}
-              onclick={() => onreattach(a)}>{t.annotations.reattach}</button
-            ></span
-          >
+              onclick={() => onreattach(a)}
+            >
+              {t.annotations.reattach}
+            </button>
+          </span>
         </div>
       {/each}
     {/if}

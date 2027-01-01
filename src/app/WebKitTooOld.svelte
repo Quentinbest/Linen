@@ -21,8 +21,10 @@
         onclick={() => {
           void ipc.openSoftwareUpdate().catch(() => {})
           onclose()
-        }}>{t.library.webkitUpdate}</button
+        }}
       >
+        {t.library.webkitUpdate}
+      </button>
       <button type="button" class="plain" onclick={onclose}>{t.library.webkitClose}</button>
     </div>
   </div>

@@ -50,15 +50,15 @@
       <h2>{t.library.damagedTitle}</h2>
       <p class="body">{t.library.damagedBody(book.damaged_items, chapters)}</p>
       <div class="actions">
-        <button type="button" class="primary" onclick={() => onread(book)}
-          >{t.library.readAnyway}</button
-        >
-        <button type="button" class="secondary" onclick={() => void ipc.bookShowFile(book.id)}
-          >{t.library.showFileShort}</button
-        >
-        <button type="button" class="plain" onclick={() => onremove(book)}
-          >{t.library.remove}</button
-        >
+        <button type="button" class="primary" onclick={() => onread(book)}>
+          {t.library.readAnyway}
+        </button>
+        <button type="button" class="secondary" onclick={() => void ipc.bookShowFile(book.id)}>
+          {t.library.showFileShort}
+        </button>
+        <button type="button" class="plain" onclick={() => onremove(book)}>
+          {t.library.remove}
+        </button>
       </div>
     </div>
   {/if}

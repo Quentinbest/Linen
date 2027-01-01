@@ -94,9 +94,9 @@
     <button type="button" class="open" onclick={onopen}>{t.peek.openInPlace}</button>
     {#if note.note}
       <button type="button" class="copy" class:copied aria-label={t.peek.copy} onclick={handleCopy}>
-        <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}
-          >{t.peek.copy}</span
-        >
+        <span class="copy-slot" class:hidden={copied} aria-hidden={copied || undefined}>
+          {t.peek.copy}
+        </span>
         <span class="copy-slot" class:hidden={!copied} aria-hidden={!copied || undefined}>
           <Icon name="check" size={14} /><span>{t.annotations.copied}</span>
         </span>
