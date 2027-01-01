@@ -175,12 +175,12 @@ jobs:
             echo "LINEN_SIGNED_RELEASE=0" >> "$GITHUB_ENV"
           fi
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           releaseId: ${{ needs.prepare.outputs.release_id }}
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           # The release config adds the signed updater archives (D6).
           args: >-
             --target ${{ matrix.target }} --bundles app,dmg
