@@ -46,8 +46,9 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # Only a real release exercises it; moved by hand (#75).
+      # Major updates need a real release to exercise (#75); minor/patch stay automatic.
       - dependency-name: 'tauri-apps/tauri-action'
+        update-types: ['version-update:semver-major']
     groups:
       actions-minor-and-patch:
         update-types: [minor, patch]

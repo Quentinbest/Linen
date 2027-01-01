@@ -91,7 +91,14 @@ fetch() {
   gh api -H 'Accept: application/octet-stream' "repos/$REPO/releases/assets/$id" > "$WORK/$1"
 }
 DMG="Linen_${VERSION}_${ARCH}.dmg"
-ARCHIVE="Linen_${ARCH}.app.tar.gz"
+# tauri-action v1 includes the version in .app.tar.gz names (#75); fall back to v0's name for older releases.
+ARCHIVE_V1="Linen_${VERSION}_${ARCH}.app.tar.gz"
+ARCHIVE_V0="Linen_${ARCH}.app.tar.gz"
+if [ -n "$(gh api "repos/$REPO/releases/$REL/assets" --jq ".[] | select(.name == \"$ARCHIVE_V1\") | .id")" ]; then
+  ARCHIVE="$ARCHIVE_V1"
+else
+  ARCHIVE="$ARCHIVE_V0"
+fi
 fetch "$DMG"
 fetch "$ARCHIVE"
 fetch "$ARCHIVE.sig"
